@@ -1,17 +1,10 @@
 import { useState } from 'react'
 import { groupDigits } from '../../shared/decimal.ts'
 import type { Holder, HolderAnalysis, ReconciliationRow } from '../../shared/holders.ts'
+import { Bar } from './Bar.tsx'
 import { count, plural, shareLabel } from '../format.ts'
 
 const SHOWN_FIRST = 10
-
-function Bar({ share }: { share: string | null }) {
-  return (
-    <span className="bar" aria-hidden="true">
-      <span style={{ width: `${Math.min(100, Number(share ?? 0))}%` }} />
-    </span>
-  )
-}
 
 function holderDetails(holder: Holder): string {
   const details: string[] = []

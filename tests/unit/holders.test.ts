@@ -109,7 +109,7 @@ function dataOf(snapshot: HolderScan) {
 async function finish(world: World) {
   const { scan: pending, ...rest } = harness(world)
   const scan = await pending
-  await scan.start()
+  scan.start()
   await scan.settled()
   const snapshot = scan.snapshot()
   return { scan, snapshot, data: dataOf(snapshot), ...rest }
@@ -187,7 +187,7 @@ test('a pause keeps partial results and resume continues without repeats', async
   const world: World = { accounts: many(9_000), before: () => void (++pages === 15 && scan.pause()) }
   const { scan: pending, requested, total } = harness(world)
   const scan = await pending
-  await scan.start()
+  scan.start()
   await scan.settled()
 
   const partial = scan.snapshot()
@@ -197,7 +197,7 @@ test('a pause keeps partial results and resume continues without repeats', async
   assert.ok(found > 0 && found < 9_000)
   assert.equal(dataOf(partial).reconciliation[0]!.status, 'incomplete')
 
-  await scan.start()
+  scan.start()
   await scan.settled()
   assert.equal(scan.state, 'finished')
   assert.equal(dataOf(scan.snapshot()).trustlinesFound, 9_000)
@@ -232,11 +232,11 @@ test('stops after repeated failures and can recover', async () => {
     },
   })
   const scan = await pending
-  await scan.start()
+  scan.start()
   await scan.settled()
   assert.equal(scan.state, 'paused')
   down = false
-  await scan.start()
+  scan.start()
   await scan.settled()
   assert.equal(scan.state, 'finished')
   assert.equal(dataOf(scan.snapshot()).trustlinesFound, 2_000)
@@ -247,7 +247,7 @@ test('an unreadable amount never causes earlier records to be recounted', async 
   const { scan: pending } = harness({ accounts, reported: '5' })
   accounts[3]!.balances[1]!.balance = 'broken'
   const scan = await pending
-  await scan.start()
+  scan.start()
   await scan.settled()
   assert.equal(scan.state, 'paused')
   assert.equal(dataOf(scan.snapshot()).trustlinesFound, 3)
@@ -259,7 +259,7 @@ test('pauses when nobody is watching', async () => {
     { idleMs: 10 },
   )
   const scan = await pending
-  await scan.start()
+  scan.start()
   await scan.settled()
   const snapshot = scan.snapshot()
   assert.ok(snapshot.state === 'paused' && snapshot.pauseReason === 'idle')
@@ -334,7 +334,7 @@ test('a page that arrives after client retries slows the scan', async () => {
   })
   const limiter = createLimiter({ start: 4, cooldownMs: 60_000 })
   const scan = await createScan({ get, limiter, asset, readSupply: async () => supplyOf('0', 0) })
-  await scan.start()
+  scan.start()
   await scan.settled()
   const snapshot = scan.snapshot()
   assert.ok(snapshot.state === 'finished' && snapshot.section.coverage.retries === 1)

@@ -1,24 +1,23 @@
 import type { AssetId } from '../../../shared/assetId.ts'
-import { PAGE_SIZE, type HolderScan } from '../../../shared/holders.ts'
+import { PAGE_SIZE, type HolderAnalysis, type ScanProgress } from '../../../shared/holders.ts'
+import type { StartedJob } from '../../../shared/jobs.ts'
 import type { Supply } from '../../../shared/report.ts'
 import { HORIZON_URL, HorizonError, type HorizonGet } from '../../horizon/client.ts'
 import type { Limiter } from '../../horizon/limiter.ts'
 import type { HorizonAccount, HorizonPage, HorizonPool } from '../../horizon/types.ts'
+import { createRunner, type StepResult } from '../../jobs/runner.ts'
 import { SOURCE } from '../asset.ts'
 import { analyseHolders, trustlineTotals, type HolderRecord, type PoolRecord } from './analysis.ts'
 import { splitKeySpace } from './ranges.ts'
 import { createTally } from './tally.ts'
 
 const TOP_HOLDERS = 50
-const RANGE_ATTEMPTS = 3
-const FAILURES_BEFORE_PAUSE = 6
 
 /** One independently resumable sequence of pages. */
 interface Task {
   kind: 'accounts' | 'pools'
   cursor: string
   end: string | null
-  failures: number
 }
 
 export interface ScanOptions {
@@ -27,7 +26,6 @@ export interface ScanOptions {
   asset: AssetId
   /** Reads Horizon's current supply figures. */
   readSupply: () => Promise<Supply>
-  /** Pause when nobody has asked for progress in this long. */
   idleMs?: number
 }
 
@@ -53,10 +51,8 @@ export function describeAccount(record: HorizonAccount, asset: AssetId) {
   return { balance: line.balance, holder }
 }
 
-export type Scan = Awaited<ReturnType<typeof createScan>>
-
 export async function createScan(options: ScanOptions) {
-  const { get, limiter, asset, readSupply, idleMs = 5 * 60_000 } = options
+  const { get, limiter, asset, readSupply, idleMs } = options
   const assetKey = `${asset.code}:${asset.issuer}`
   const startSupply = await readSupply()
   let latestSupply = startSupply
@@ -67,27 +63,13 @@ export async function createScan(options: ScanOptions) {
   const startedAt = new Date().toISOString()
   let updatedAt = startedAt
   let latestLedger: number | null = null
-  let state: 'running' | 'paused' | 'finished' = 'paused'
-  let pauseReason: 'user' | 'idle' | 'errors' | null = null
   let requests = 0
   let records = 0
   let retries = 0
   let duplicates = 0
   let unreadable = 0
-  let consecutiveFailures = 0
-  let lastSeen = Date.now()
-  let lastError: string | null = null
   let refreshFailed = false
   let run = { at: Date.now(), found: 0 }
-
-  let queue: Task[] = [
-    { kind: 'pools', cursor: '', end: null, failures: 0 },
-    ...splitKeySpace(expected ?? 0).map((range) => ({ ...range, kind: 'accounts' as const, failures: 0 })),
-  ]
-  /** Ranges that kept failing. Resume tries them again from their cursor. */
-  let failed: Task[] = []
-  const unfinished = new Set(queue)
-  const isComplete = (kind: Task['kind']) => ![...unfinished].some((task) => task.kind === kind)
 
   async function fetchPage<T>(path: string, params: Record<string, string>) {
     const response = await get<HorizonPage<T>>(path, { ...params, limit: String(PAGE_SIZE) })
@@ -107,7 +89,7 @@ export async function createScan(options: ScanOptions) {
    * Reads one page. The cursor moves with each counted record, so a retry after
    * a failure part-way through a page never counts a record twice.
    */
-  async function step(task: Task): Promise<boolean> {
+  async function step(task: Task): Promise<StepResult> {
     const cursor: Record<string, string> = task.cursor ? { cursor: task.cursor } : {}
     const from = task.cursor
     let length: number
@@ -155,92 +137,43 @@ export async function createScan(options: ScanOptions) {
 
     const stuck = length === PAGE_SIZE && task.cursor === from
     if (stuck) throw new HorizonError('upstream', 'Horizon repeated a page.', HORIZON_URL, 0)
-    if (length < PAGE_SIZE || (task.end !== null && task.cursor >= task.end)) unfinished.delete(task)
-    return healthy
+    const done = length < PAGE_SIZE || (task.end !== null && task.cursor >= task.end)
+    return { healthy, done }
   }
 
-  function pause(reason: 'user' | 'idle' | 'errors') {
-    if (state !== 'running') return
-    state = 'paused'
-    pauseReason = reason
-  }
-
-  async function worker() {
-    while (state === 'running') {
-      if (Date.now() - lastSeen > idleMs) return pause('idle')
-      const task = queue.shift()
-      if (!task) return
-      await limiter.acquire()
-      let healthy = false
+  const runner = createRunner<Task>({
+    limiter,
+    step,
+    idleMs,
+    async onDrained() {
+      // Balances moved while the scan ran, so compare against current figures.
       try {
-        // A pause may have arrived while this waited for its turn.
-        if (state !== 'running') {
-          queue.push(task)
-          healthy = true
-          continue
-        }
-        healthy = await step(task)
-        task.failures = 0
-        consecutiveFailures = 0
-        if (unfinished.has(task)) queue.push(task)
-      } catch (error) {
-        if (!(error instanceof HorizonError)) console.error(error)
-        lastError = error instanceof HorizonError ? error.message : 'SIFT could not process a page.'
-        if (++task.failures < RANGE_ATTEMPTS) queue.push(task)
-        else failed.push(task)
-        if (++consecutiveFailures >= FAILURES_BEFORE_PAUSE) pause('errors')
-      } finally {
-        limiter.release(healthy)
+        latestSupply = await readSupply()
+        refreshFailed = false
+      } catch {
+        refreshFailed = true
       }
-    }
-  }
-
-  let running: Promise<void> | null = null
-
-  async function runToEnd() {
-    await Promise.all(Array.from({ length: limiter.max }, worker))
-    if (state !== 'running') return
-    if (unfinished.size > 0) return pause('errors')
-    // Balances moved while the scan ran, so compare against current figures.
-    try {
-      latestSupply = await readSupply()
-      refreshFailed = false
-    } catch {
-      refreshFailed = true
-    }
-    state = 'finished'
-  }
+    },
+  })
+  runner.add([
+    { kind: 'pools', cursor: '', end: null },
+    ...splitKeySpace(expected ?? 0).map((range) => ({ ...range, kind: 'accounts' as const })),
+  ])
+  const isComplete = (kind: Task['kind']) => runner.remaining((task) => task.kind === kind) === 0
 
   return {
-    /** Starts or resumes. Does nothing when running or finished. */
-    async start() {
-      lastSeen = Date.now()
-      if (state !== 'paused') return
-      state = 'running'
-      pauseReason = null
-      const previous = running
-      running = (async () => {
-        // Let requests from before the pause settle, so no range is read twice.
-        await previous
-        for (const task of failed) task.failures = 0
-        queue = [...queue, ...failed]
-        failed = []
-        consecutiveFailures = 0
-        lastError = null
+    start: () =>
+      runner.start(() => {
         run = { at: Date.now(), found: accounts.count }
-        await runToEnd()
-      })()
-    },
-    pause: () => pause('user'),
-    /** Resolves when the current run stops, for whatever reason. */
-    settled: async () => {
-      await running
-    },
+      }),
+    pause: runner.pause,
+    settled: runner.settled,
     get state() {
-      return state
+      return runner.state
     },
-    snapshot(): Exclude<HolderScan, { state: 'not_started' }> {
-      lastSeen = Date.now()
+    snapshot(): StartedJob<ScanProgress, HolderAnalysis> {
+      runner.touch()
+      const { state, pauseReason, failedCount, lastError } = runner
       const accountsComplete = isComplete('accounts')
       const poolsComplete = isComplete('pools')
       const complete = accountsComplete && poolsComplete
@@ -249,7 +182,7 @@ export async function createScan(options: ScanOptions) {
       const remaining = expected === null ? null : Math.max(0, expected - accounts.count)
 
       const errors: string[] = []
-      if (failed.length > 0) errors.push(`${failed.length} key ranges could not be read.`)
+      if (failedCount > 0) errors.push(`${failedCount} key ranges could not be read.`)
       if (lastError && !complete) errors.push(lastError)
       if (unreadable > 0) errors.push(`${unreadable} records did not contain this asset and were skipped.`)
       if (refreshFailed) errors.push('Supply could not be re-read after the scan, so the starting figures are used.')

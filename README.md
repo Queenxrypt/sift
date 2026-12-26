@@ -51,6 +51,8 @@ This serves http://127.0.0.1:3000. Set `PORT` or `HOST` to change it.
 - Issuer account details.
 - Holder discovery: every trustline is read, with no fixed limit. Shows positive and zero balances,
   the 50 largest accounts, top 10, 20 and 50 concentration, and balance distribution.
+- Trading pairs found from Mainnet records, with trades, volume, monthly activity, active accounts
+  and largest trades. Path payments are kept apart from order-book offers.
 - Liquidity pools listed separately, and holder totals checked against Horizon's supply figures.
 - Source, scope, ledger, retries, errors and coverage status for each section.
 
@@ -79,10 +81,35 @@ Known limits:
 - Pages are read over time, not from a single ledger, so small differences are normal for an asset
   that is being traded.
 
+## How trading scans work
+
+Horizon's `/trades` needs both assets of a pair, so SIFT first finds the pairs. It uses no preset list.
+
+1. Current pairs come from every open offer (`/offers`) and every pool (`/liquidity_pools`).
+2. Past pairs come from the recent effects of the issuer and up to 50 of the busiest accounts.
+   Horizon's own trade list for an account is not used, as it times out for busy ones.
+3. Each pair's latest trades are read one by one, up to 1,000. For busier pairs, totals come from
+   `/trade_aggregations`, which covers all the history Horizon keeps.
+
+How trades are classified:
+
+- Trades with a liquidity pool are always path payments, as no other operation can use a pool.
+- Order-book trades can be offers or path payments. The trade record often cannot show which, so
+  SIFT looks up the operation, for up to 100 operations in each pair. The rest are shown as not
+  checked.
+
+Known limits:
+
+- The section is always marked partial, because no free source can prove that every past pair was
+  found. The report shows what each source contributed.
+- Swaps inside smart contracts are not in Horizon's trade records.
+- Trade types, active accounts and largest trades cover only the trades read one by one.
+- Scans start on their own for assets in up to 100 pools. Others wait for you to start them.
+
 ## Not built yet
 
-Individual contract holders, trading-pair discovery and trade analysis, wallet and
-transaction investigation, and pattern analysis. All remain in scope: see `PRD.md`.
+Individual contract holders, contract swaps, wallet and transaction investigation, and pattern
+analysis. All remain in scope: see `PRD.md`.
 
 ## Structure
 
@@ -93,8 +120,10 @@ shared/            Types and logic used by both sides
   report.ts        Report, section and coverage types
 server/
   horizon/         Horizon client: timeouts, retries, error types
+  jobs/            Resumable background jobs: retries, pause and resume
   services/        One module per investigation area
     holders/       Holder scan: key ranges, running totals, analysis
+    trading/       Pair discovery, trade classification, totals
   api.ts           /api routes, used in development and production
   index.ts         Production server
 src/               React interface

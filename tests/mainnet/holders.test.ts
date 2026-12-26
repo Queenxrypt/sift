@@ -3,19 +3,26 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseAmount } from '../../shared/decimal.ts'
 import { createHorizonClient } from '../../server/horizon/client.ts'
-import { createHolderScans } from '../../server/services/holders/registry.ts'
+import { createLimiter } from '../../server/horizon/limiter.ts'
+import { getAssetRecord } from '../../server/services/asset.ts'
+import { createScan } from '../../server/services/holders/scan.ts'
+import { analyseSupply } from '../../server/services/supply.ts'
 
 // USDY has about 3,500 trustlines, so a full scan is around 20 requests.
 const asset = { code: 'USDY', issuer: 'GAJMPX5NBOG6TQFPQGRABJEEB2YE7RFRLUKJDZAZGAD5GFX4J7TADAZ6' }
 
 test('scans every USDY trustline and reconciles with Horizon', { timeout: 120_000 }, async () => {
-  const scans = createHolderScans(createHorizonClient())
-  let scan = await scans.start(asset, false)
-  while (scan.state === 'running') {
-    await new Promise((resolve) => setTimeout(resolve, 250))
-    scan = await scans.read(asset)
-  }
-  assert.ok(scan.state === 'finished', JSON.stringify(scan))
+  const get = createHorizonClient()
+  const job = await createScan({
+    get,
+    limiter: createLimiter(),
+    asset,
+    readSupply: async () => analyseSupply((await getAssetRecord(get, asset)).record).supply,
+  })
+  job.start()
+  await job.settled()
+  const scan = job.snapshot()
+  assert.equal(scan.state, 'finished')
   const { data, coverage } = scan.section
   assert.ok(data)
   assert.equal(coverage.status, 'complete')

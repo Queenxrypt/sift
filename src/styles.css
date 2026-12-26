@@ -123,6 +123,9 @@ h4 { margin: 32px 0 4px; font-size: 16px; }
 .secondary:hover { background: var(--wash); }
 .secondary:disabled { background: #fff; color: var(--muted); }
 .show-more { margin-top: 16px; }
+.pair-detail { margin-top: 6px; font-size: 14px; }
+.pair-detail summary { width: fit-content; cursor: pointer; color: var(--muted); }
+.pair-detail p { margin-top: 6px; max-width: 60ch; }
 .rank { display: inline-block; min-width: 32px; font-variant-numeric: tabular-nums; }
 .detail { display: block; font-size: 14px; color: var(--muted); }
 

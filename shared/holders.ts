@@ -1,4 +1,4 @@
-import type { ApiError, Section } from './report.ts'
+import type { Job } from './jobs.ts'
 
 /** Horizon's maximum page size for /accounts, verified against Mainnet. */
 export const PAGE_SIZE = 200
@@ -82,13 +82,4 @@ export interface ScanProgress {
   secondsRemaining: number | null
 }
 
-export type HolderScan =
-  | { state: 'not_started' }
-  | {
-      state: 'running' | 'paused' | 'finished'
-      pauseReason: 'user' | 'idle' | 'errors' | null
-      progress: ScanProgress
-      section: Section<HolderAnalysis>
-    }
-
-export type HolderScanResult = { ok: true; scan: HolderScan } | { ok: false; error: ApiError }
+export type HolderScan = Job<ScanProgress, HolderAnalysis>

@@ -1,5 +1,5 @@
 import type { AssetId } from '../shared/assetId.ts'
-import type { HolderScan, HolderScanResult } from '../shared/holders.ts'
+import type { JobResult } from '../shared/jobs.ts'
 import type { ApiError, AssetReport } from '../shared/report.ts'
 
 export type LookupResult = { ok: true; report: AssetReport } | { ok: false; error: ApiError }
@@ -37,19 +37,21 @@ export async function lookUpAsset(asset: AssetId, signal: AbortSignal): Promise<
   return reply.ok ? { ok: true, report: reply.body } : reply
 }
 
-export type ScanAction = 'read' | 'start' | 'restart' | 'pause'
+export type JobAction = 'read' | 'start' | 'restart' | 'pause'
 
-export async function holderScan(
-  action: ScanAction,
+/** Reads or controls a server job such as /api/holders. */
+export async function controlJob<J>(
+  base: string,
+  action: JobAction,
   asset: AssetId,
   signal: AbortSignal,
-): Promise<HolderScanResult> {
+): Promise<JobResult<J>> {
   const path = { read: '', start: '/start', restart: '/start', pause: '/pause' }[action]
-  const reply = await request<HolderScan>(
-    `/api/holders${path}`,
+  const reply = await request<J>(
+    `${base}${path}`,
     asset,
     { signal, method: action === 'read' ? 'GET' : 'POST' },
     action === 'restart' ? { restart: '1' } : {},
   )
-  return reply.ok ? { ok: true, scan: reply.body } : reply
+  return reply.ok ? { ok: true, job: reply.body } : reply
 }

@@ -3,6 +3,7 @@ import type { AssetFlags, AssetReport } from '../../shared/report.ts'
 import { Holders } from './Holders.tsx'
 import { ReportSection } from './ReportSection.tsx'
 import { SupplyTable } from './SupplyTable.tsx'
+import { Trading } from './Trading.tsx'
 
 const FLAGS: [keyof AssetFlags, string][] = [
   ['authRequired', 'Issuer approval required to hold'],
@@ -47,6 +48,8 @@ export function Report({ report }: { report: AssetReport }) {
 
       <Holders asset={asset} supply={supply.data} />
 
+      <Trading asset={asset} supply={supply.data} />
+
       <ReportSection title="Issuer account" section={issuer}>
         {(data) => (
           <dl className="facts">
@@ -64,8 +67,8 @@ export function Report({ report }: { report: AssetReport }) {
       </ReportSection>
 
       <p className="scope-note">
-        This version covers asset identity, issuer, supply and holders. Trading, wallet activity and
-        patterns have not been investigated.
+        This version covers asset identity, issuer, supply, holders and trading. Wallet activity
+        and patterns have not been investigated.
       </p>
     </article>
   )

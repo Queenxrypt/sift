@@ -2,8 +2,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type AssetId, validateAssetId } from '../shared/assetId.ts'
 import type { ApiError, ApiErrorCode } from '../shared/report.ts'
 import { createHorizonClient, HorizonError, type HorizonGet } from './horizon/client.ts'
-import { investigateAsset, LookupError } from './services/asset.ts'
-import { createHolderScans } from './services/holders/registry.ts'
+import { getAssetRecord, investigateAsset, LookupError } from './services/asset.ts'
+import { createLimiter } from './horizon/limiter.ts'
+import { createJobRegistry } from './jobs/registry.ts'
+import { createScan } from './services/holders/scan.ts'
+import { analyseSupply } from './services/supply.ts'
+import { createTradingJob } from './services/trading/job.ts'
 
 const HTTP_STATUS: Record<ApiErrorCode, number> = {
   invalid_input: 400,
@@ -39,12 +43,28 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
 
 /** Handles /api requests. Returns false when the request is not for the API. */
 export function createApi(get: HorizonGet = createHorizonClient()) {
-  const holders = createHolderScans(get)
+  // One limiter for every job keeps the total load on Horizon bounded.
+  const limiter = createLimiter()
+  const holders = createJobRegistry((asset) =>
+    createScan({
+      get,
+      limiter,
+      asset,
+      readSupply: async () => analyseSupply((await getAssetRecord(get, asset)).record).supply,
+    }),
+  )
+  const trading = createJobRegistry(async (asset) => {
+    await getAssetRecord(get, asset)
+    return createTradingJob({ get, limiter, asset })
+  })
   const routes: Record<string, (asset: AssetId, query: URLSearchParams) => Promise<unknown>> = {
     'GET /api/asset': (asset) => investigateAsset(get, asset),
     'GET /api/holders': (asset) => holders.read(asset),
     'POST /api/holders/start': (asset, query) => holders.start(asset, query.has('restart')),
     'POST /api/holders/pause': (asset) => holders.pause(asset),
+    'GET /api/trading': (asset) => trading.read(asset),
+    'POST /api/trading/start': (asset, query) => trading.start(asset, query.has('restart')),
+    'POST /api/trading/pause': (asset) => trading.pause(asset),
   }
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
