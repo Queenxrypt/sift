@@ -1,11 +1,15 @@
 import { groupDigits } from '../../shared/decimal.ts'
+import type { PatternJob } from '../../shared/patterns.ts'
 import type { AssetFlags, AssetReport } from '../../shared/report.ts'
+import { useJob } from '../useJob.ts'
 import { AccountLink } from './AccountLink.tsx'
 import { AccountSearch } from './AccountSearch.tsx'
-import { Holders } from './Holders.tsx'
+import { Findings } from './Findings.tsx'
+import { Holders, useHolderScan } from './Holders.tsx'
 import { ReportSection } from './ReportSection.tsx'
 import { SupplyTable } from './SupplyTable.tsx'
-import { Trading } from './Trading.tsx'
+import { Summary } from './Summary.tsx'
+import { Trading, useTradingScan } from './Trading.tsx'
 
 const FLAGS: [keyof AssetFlags, string][] = [
   ['authRequired', 'Issuer approval required to hold'],
@@ -16,12 +20,20 @@ const FLAGS: [keyof AssetFlags, string][] = [
 
 export function Report({ report }: { report: AssetReport }) {
   const { asset, overview, supply, issuer } = report
+  const holders = useHolderScan(asset, supply.data)
+  const trading = useTradingScan(asset, supply.data)
+  const settled = holders.job?.state === 'finished' && trading.job?.state === 'finished'
+  const patterns = useJob<PatternJob>('/api/patterns', asset, settled)
   return (
     <article className="report">
       <h2>{asset.code}</h2>
       <p className="address">{asset.issuer}</p>
 
-      <ReportSection title="Asset" section={overview}>
+      <Summary report={report} holders={holders.job} trading={trading.job} patterns={patterns.job} />
+
+      <Findings source={patterns} holders={holders.job} trading={trading.job} />
+
+      <ReportSection id="asset" title="Asset" section={overview}>
         {(data) => (
           <dl className="facts">
             <dt>Asset code</dt>
@@ -44,17 +56,17 @@ export function Report({ report }: { report: AssetReport }) {
         )}
       </ReportSection>
 
-      <ReportSection title="Supply by balance location" section={supply}>
+      <ReportSection id="supply" title="Supply by balance location" section={supply}>
         {(data) => <SupplyTable supply={data} />}
       </ReportSection>
 
-      <Holders asset={asset} supply={supply.data} />
+      <Holders scan={holders} />
 
-      <Trading asset={asset} supply={supply.data} />
+      <Trading asset={asset} scan={trading} />
 
       <AccountSearch asset={asset} />
 
-      <ReportSection title="Issuer account" section={issuer}>
+      <ReportSection id="issuer" title="Issuer account" section={issuer}>
         {(data) => (
           <dl className="facts">
             <dt>Home domain</dt>
@@ -71,8 +83,8 @@ export function Report({ report }: { report: AssetReport }) {
       </ReportSection>
 
       <p className="scope-note">
-        This version covers asset identity, issuer, supply, holders, trading and single
-        accounts. Patterns across accounts have not been investigated.
+        This report uses public Stellar Mainnet records from Horizon. It describes accounts and
+        transactions, not people, and does not decide whether anyone acted wrongly.
       </p>
     </article>
   )

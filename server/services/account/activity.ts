@@ -1,4 +1,4 @@
-import { formatAmount } from '../../../shared/decimal.ts'
+import { formatAmount, parseAmount } from '../../../shared/decimal.ts'
 import type {
   AccountActivity,
   AccountChange,
@@ -11,6 +11,7 @@ import type {
 import { HORIZON_URL } from '../../horizon/client.ts'
 import type { HorizonEffect, HorizonOperation } from '../../horizon/types.ts'
 import { createTally } from '../holders/tally.ts'
+import { assetKeyOf } from '../trading/classify.ts'
 import {
   balanceChanges,
   compareIds,
@@ -46,6 +47,29 @@ function addTo(flows: Flows, direction: Direction, amount: bigint) {
   flows[direction].amount += amount
 }
 
+/** A change to this asset's trustline or authorization. */
+export interface AssetChange {
+  operation: string
+  at: string
+  type: string
+  /** The account whose trustline changed. */
+  holder: string
+  removed: boolean
+}
+
+/** Everything read, uncut, for rules that compare accounts. */
+export interface ActivityEvidence {
+  from: string | null
+  to: string | null
+  reachedStart: boolean
+  operations: number
+  /** Newest first. */
+  transfers: (Omit<Transfer, 'amount'> & { amount: bigint })[]
+  assetChanges: AssetChange[]
+  /** Net change of the balance since a moment, up to when the balance was read. */
+  netSince: (iso: string) => bigint
+}
+
 interface Party {
   flows: Flows
   interactions: number
@@ -75,7 +99,8 @@ export function createActivity(account: string, assetKey: string) {
   const repeats = new Map<string, Omit<RepeatedTransfer, 'evidence'> & { evidence: string[] }>()
   const largest = createTally<Omit<VerifiedTransfer, 'amount'>>(LISTED_LARGEST)
   const contracts = new Map<string, { calls: number; functions: Set<string>; lastAt: string; latest: string }>()
-  const transfers: Transfer[] = []
+  const transfers: ActivityEvidence['transfers'] = []
+  const assetChanges: AssetChange[] = []
   const changes: AccountChange[] = []
   let transferCount = 0
   let operationCount = 0
@@ -120,6 +145,18 @@ export function createActivity(account: string, assetKey: string) {
       if (summary && changes.length < LISTED_CHANGES) {
         changes.push({ at, type: operation.type, summary, evidenceUrl: evidence(id) })
       }
+      const { type } = operation
+      const concerns = type === 'change_trust' || type === 'allow_trust' || type === 'set_trust_line_flags' || type === 'clawback'
+      if (concerns && operation.asset_type && assetKeyOf({ ...operation, asset_type: operation.asset_type }) === assetKey) {
+        const holder = type === 'change_trust' ? operation.source_account : type === 'clawback' ? operation.from : operation.trustor
+        assetChanges.push({
+          operation: id,
+          at,
+          type,
+          holder: holder ?? '',
+          removed: type === 'change_trust' && operation.limit !== undefined && parseAmount(operation.limit) === 0n,
+        })
+      }
       const call = operation.source_account === account ? describeCall(operation) : null
       if (call) {
         const entry = contracts.get(call.contract) ?? { calls: 0, functions: new Set(), lastAt: at, latest: id }
@@ -152,7 +189,7 @@ export function createActivity(account: string, assetKey: string) {
         evidenceUrl: evidence(id),
       }
       const text = formatAmount(amount)
-      if (transfers.length < LISTED_TRANSFERS) transfers.push({ ...transfer, amount: text })
+      transfers.push({ ...transfer, amount })
       largest.add(text, () => ({ ...transfer, check: null }))
 
       if (!counterparty || counterparty === account) continue
@@ -223,6 +260,19 @@ export function createActivity(account: string, assetKey: string) {
       ended.effects = last
       settle()
     },
+    evidence: (): ActivityEvidence => ({
+      from,
+      to,
+      reachedStart: ended.operations && ended.effects,
+      operations: operationCount,
+      transfers,
+      assetChanges,
+      netSince: (iso) =>
+        transfers.reduce((net, item) => {
+          const counted = item.at >= iso && (balanceLedger === null || ledgerOf(item.operation) <= balanceLedger)
+          return counted ? net + (item.direction === 'in' ? item.amount : -item.amount) : net
+        }, 0n),
+    }),
     /** `balance` is the current balance, or null when that is not meaningful. */
     summary(balance: bigint | null): AccountActivity {
       const span = from && to ? (Date.parse(to) - Date.parse(from)) / 86_400_000 : 0
@@ -282,7 +332,10 @@ export function createActivity(account: string, assetKey: string) {
           .filter((item) => item.count >= REPEATED_AT_LEAST)
           .sort((a, b) => b.count - a.count)
           .slice(0, LISTED_REPEATED),
-        transfers: { total: transferCount, listed: transfers },
+        transfers: {
+          total: transferCount,
+          listed: transfers.slice(0, LISTED_TRANSFERS).map((item) => ({ ...item, amount: formatAmount(item.amount) })),
+        },
         changes,
         contracts: [...contracts]
           .sort(([, a], [, b]) => b.calls - a.calls)

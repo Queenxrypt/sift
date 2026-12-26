@@ -13,6 +13,7 @@ export const thirtyDayStart = (now: Date) =>
 /** Totals for one pair, built from single trades or from daily aggregates. */
 export function createStats(recentFrom: string) {
   const months = new Map<string, { trades: number; volume: bigint }>()
+  const days = new Map<string, { trades: number; volume: bigint }>()
   const stats = {
     trades: 0,
     volume: 0n,
@@ -22,6 +23,7 @@ export function createStats(recentFrom: string) {
     firstDay: null as string | null,
     lastDay: null as string | null,
     months: months as ReadonlyMap<string, { trades: number; volume: bigint }>,
+    days: days as ReadonlyMap<string, { trades: number; volume: bigint }>,
     add(day: string, trades: number, base: bigint, counter: bigint) {
       stats.trades += trades
       stats.volume += base
@@ -32,11 +34,12 @@ export function createStats(recentFrom: string) {
       }
       if (stats.firstDay === null || day < stats.firstDay) stats.firstDay = day
       if (stats.lastDay === null || day > stats.lastDay) stats.lastDay = day
-      const key = day.slice(0, 7)
-      const month = months.get(key) ?? { trades: 0, volume: 0n }
-      month.trades += trades
-      month.volume += base
-      months.set(key, month)
+      for (const [totals, key] of [[months, day.slice(0, 7)], [days, day]] as const) {
+        const entry = totals.get(key) ?? { trades: 0, volume: 0n }
+        entry.trades += trades
+        entry.volume += base
+        totals.set(key, entry)
+      }
     },
   }
   return stats

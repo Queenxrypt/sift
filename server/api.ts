@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type AssetId, validateAssetId } from '../shared/assetId.ts'
+import type { HolderAnalysis, ScanProgress } from '../shared/holders.ts'
 import type { ApiError, ApiErrorCode } from '../shared/report.ts'
 import { createHorizonClient, HorizonError, type HorizonGet } from './horizon/client.ts'
 import { getAssetRecord, investigateAsset, LookupError } from './services/asset.ts'
@@ -10,6 +11,7 @@ import { createAccountJob } from './services/account/job.ts'
 import { createScan } from './services/holders/scan.ts'
 import { analyseSupply } from './services/supply.ts'
 import { createTradingJob } from './services/trading/job.ts'
+import { createPatternJob } from './services/patterns/job.ts'
 
 interface AccountTarget {
   asset: AssetId
@@ -53,7 +55,7 @@ export function createApi(get: HorizonGet = createHorizonClient()) {
   // One limiter for every job keeps the total load on Horizon bounded.
   const limiter = createLimiter()
   const assetKey = (asset: AssetId) => `${asset.code}:${asset.issuer}`
-  const holders = createJobRegistry(assetKey, (asset: AssetId) =>
+  const holders = createJobRegistry<AssetId, ScanProgress, HolderAnalysis>(assetKey, (asset: AssetId) =>
     createScan({
       get,
       limiter,
@@ -64,6 +66,22 @@ export function createApi(get: HorizonGet = createHorizonClient()) {
   const trading = createJobRegistry(assetKey, async (asset: AssetId) => {
     await getAssetRecord(get, asset)
     return createTradingJob({ get, limiter, asset })
+  })
+  // Uses the two scans as they stand. It never starts a large scan itself.
+  const patterns = createJobRegistry(assetKey, async (asset: AssetId) => {
+    const [{ record }, holderScan, tradingJob] = await Promise.all([
+      getAssetRecord(get, asset),
+      holders.read(asset),
+      trading.find(asset),
+    ])
+    return createPatternJob({
+      get,
+      limiter,
+      asset,
+      supply: analyseSupply(record).supply,
+      holders: holderScan,
+      trading: tradingJob ?? null,
+    })
   })
   const accounts = createJobRegistry(
     (target: AccountTarget) => `${assetKey(target.asset)} ${target.account}`,
@@ -84,6 +102,9 @@ export function createApi(get: HorizonGet = createHorizonClient()) {
     'GET /api/trading': (asset) => trading.read(asset),
     'POST /api/trading/start': (asset, query) => trading.start(asset, query.has('restart')),
     'POST /api/trading/pause': (asset) => trading.pause(asset),
+    'GET /api/patterns': (asset) => patterns.read(asset),
+    'POST /api/patterns/start': (asset, query) => patterns.start(asset, query.has('restart')),
+    'POST /api/patterns/pause': (asset) => patterns.pause(asset),
     'GET /api/account': async (asset, query) => accounts.read(targetOf(asset, query)),
     'POST /api/account/start': async (asset, query) => accounts.start(targetOf(asset, query), query.has('restart')),
     'POST /api/account/pause': async (asset, query) => accounts.pause(targetOf(asset, query)),

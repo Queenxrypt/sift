@@ -123,6 +123,22 @@ tfoot th, tfoot td { border-bottom: 1px solid var(--ink); font-weight: 700; }
 .bar > span { display: block; height: 100%; background: var(--ink); }
 
 h4 { margin: 32px 0 4px; font-size: 16px; }
+h5 { margin: 0; font-size: 17px; line-height: 1.35; text-wrap: balance; }
+.contents { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 24px; margin-top: 24px; padding: 16px; list-style: none; background: var(--wash); font-size: 14px; }
+.contents span { color: var(--muted); }
+.finding-card { margin-top: 12px; padding: 20px; border: 1px solid var(--line); border-radius: 3px; scroll-margin-top: 16px; }
+.finding-card > header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px 16px; }
+.finding-card > p { margin-top: 10px; max-width: 76ch; }
+.finding-card > .coverage { margin-top: 16px; font-size: 14px; }
+.strength-moderate { background: var(--line); }
+.strength-limited { border-color: var(--field); border-style: dashed; color: var(--muted); }
+.finding-items { margin: 16px 0 0; padding: 0; list-style: none; }
+.finding-item { padding: 14px 0; border-top: 1px solid var(--line); }
+.measures { display: flex; flex-wrap: wrap; gap: 8px 32px; margin-top: 8px; }
+.measures dt { font-size: 13px; color: var(--muted); }
+.measures dd { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.evidence { margin-top: 8px; padding: 0; list-style: none; font-size: 14px; color: var(--muted); }
+.evidence .address { font-size: 12px; }
 .finding { margin-top: 16px; font-size: 18px; max-width: 68ch; text-wrap: pretty; }
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px 24px; margin-top: 24px; }
 .stats dt { font-size: 14px; color: var(--muted); }
@@ -176,4 +192,6 @@ h4 { margin: 32px 0 4px; font-size: 16px; }
   .labelled td::before { content: attr(data-label); color: var(--muted); }
   .labelled tfoot td.number:nth-child(n) { display: flex; }
   .stats { grid-template-columns: 1fr 1fr; }
+  .finding-card { padding: 16px; }
+  .finding-card > header { flex-direction: column; }
 }

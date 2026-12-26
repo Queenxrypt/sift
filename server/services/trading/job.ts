@@ -57,6 +57,30 @@ interface Pair {
   historyComplete: boolean
   operationChecks: number
   read: boolean
+  rows: TradeRow[]
+}
+
+/** Pairs whose single trades and daily totals are kept for pattern analysis. */
+const PATTERN_PAIRS = 20
+
+export interface TradeRow {
+  operation: string
+  at: string
+  amount: bigint
+  /** Null when that side was a liquidity pool. */
+  seller: string | null
+  buyer: string | null
+}
+
+export interface PairEvidence {
+  code: string
+  evidenceUrl: string
+  /** Newest first. */
+  trades: TradeRow[]
+  tradesComplete: boolean
+  days: ReadonlyMap<string, { trades: number; volume: bigint }>
+  daysComplete: boolean
+  dayUrl: (day: string) => string
 }
 
 type Task =
@@ -175,6 +199,7 @@ export function createTradingJob(options: TradingOptions) {
         historyComplete: false,
         operationChecks: 0,
         read: false,
+        rows: [],
       }
       pairs.set(key, pair)
       tally.newPairs++
@@ -204,6 +229,14 @@ export function createTradingJob(options: TradingOptions) {
     pair.kinds.add(kind, base)
     pair.lastTradeAt ??= trade.ledger_close_time
     pair.detailFrom = trade.ledger_close_time
+
+    pair.rows.push({
+      operation,
+      at: trade.ledger_close_time,
+      amount: base,
+      seller: trade.base_account ?? null,
+      buyer: trade.counter_account ?? null,
+    })
 
     const notable = {
       id: trade.id,
@@ -381,7 +414,11 @@ export function createTradingJob(options: TradingOptions) {
       return true
     },
     onDrained() {
-      if (accountRounds >= ACCOUNT_ROUNDS) return
+      if (accountRounds >= ACCOUNT_ROUNDS) {
+        // Only the busiest pairs are examined for patterns, so free the rest.
+        for (const pair of busiest().slice(PATTERN_PAIRS)) pair.rows = []
+        return
+      }
       const next = [...participants]
         .filter(([account]) => !accountsRead.has(account))
         .sort((a, b) => b[1].trades - a[1].trades)
@@ -403,6 +440,11 @@ export function createTradingJob(options: TradingOptions) {
 
   /** Uses full-history totals once they are all in, and single trades until then. */
   const statsOf = (pair: Pair) => (pair.historyComplete ? pair.history! : pair.detail)
+
+  const busiest = () =>
+    [...pairs.values()]
+      .filter((pair) => pair.detail.trades > 0)
+      .sort((a, b) => statsOf(b).trades - statsOf(a).trades || (a.key < b.key ? -1 : 1))
 
   function describe(pair: Pair): PairActivity {
     const stats = statsOf(pair)
@@ -434,9 +476,7 @@ export function createTradingJob(options: TradingOptions) {
 
   function analyse(): TradingAnalysis {
     const all = [...pairs.values()]
-    const traded = all
-      .filter((pair) => pair.detail.trades > 0)
-      .sort((a, b) => statsOf(b).trades - statsOf(a).trades)
+    const traded = busiest()
     const untraded = all.filter((pair) => pair.read && pair.detail.trades === 0)
     const months = new Map<string, { trades: number; volume: bigint }>()
     const totals = { trades: 0, volume: 0n, trades30d: 0, volume30d: 0n }
@@ -503,6 +543,40 @@ export function createTradingJob(options: TradingOptions) {
   }
 
   return {
+    /** Single trades and daily totals of the busiest pairs, for pattern rules. */
+    evidence: (): PairEvidence[] =>
+      busiest()
+        .slice(0, PATTERN_PAIRS)
+        .map((pair) => ({
+          code: codeOf(pair.key),
+          evidenceUrl: describe(pair).evidenceUrl,
+          trades: pair.rows,
+          tradesComplete: pair.detailComplete,
+          days: statsOf(pair).days,
+          daysComplete: pair.read,
+          dayUrl: (day) => {
+            const start = Date.parse(day)
+            const query = new URLSearchParams({
+              ...pairParams(assetKey, pair.key),
+              resolution: '3600000',
+              start_time: String(start),
+              end_time: String(start + 86_400_000),
+              limit: '24',
+            })
+            return `${HORIZON_URL}/trade_aggregations?${query}`
+          },
+        })),
+    /** The most active accounts, by trades and then by volume. */
+    leaders(byTrades: number, byVolume: number): string[] {
+      const rank = (order: (a: [string, { trades: number; volume: bigint }], b: [string, { trades: number; volume: bigint }]) => number, keep: number) =>
+        [...participants].sort((a, b) => order(a, b) || (a[0] < b[0] ? -1 : 1)).slice(0, keep).map(([account]) => account)
+      return [
+        ...new Set([
+          ...rank((a, b) => b[1].trades - a[1].trades, byTrades),
+          ...rank((a, b) => (b[1].volume > a[1].volume ? 1 : b[1].volume < a[1].volume ? -1 : 0), byVolume),
+        ]),
+      ]
+    },
     start: () => runner.start(),
     pause: runner.pause,
     settled: runner.settled,

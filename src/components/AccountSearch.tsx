@@ -21,7 +21,7 @@ export function AccountSearch({ asset }: { asset: AssetId }) {
   }
 
   return (
-    <section className="report-section">
+    <section className="report-section" id="accounts">
       <header><h3>Investigate an account</h3></header>
       <p className="calculation">
         Select any account address in this report, or enter one here, to see its balances, its

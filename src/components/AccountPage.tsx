@@ -4,6 +4,7 @@ import type { AssetId } from '../../shared/assetId.ts'
 import type { Supply } from '../../shared/report.ts'
 import { count } from '../format.ts'
 import { useJob } from '../useJob.ts'
+import { AccountFindings } from './AccountFindings.tsx'
 import { AccountView } from './AccountView.tsx'
 import { JobFailure, JobProgress } from './JobStatus.tsx'
 import { ReportSection } from './ReportSection.tsx'
@@ -39,6 +40,7 @@ export function AccountPage({ asset, account, supply, onClose }: Props) {
       </p>
       <h2 ref={heading} tabIndex={-1}>Account</h2>
       <p className="address">{account}</p>
+      <AccountFindings asset={asset} account={account} />
       {!started && (failure ?? <p className="loading">Reading this account from Stellar Mainnet&hellip;</p>)}
       {started && (
         <ReportSection

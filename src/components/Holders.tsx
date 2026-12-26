@@ -16,19 +16,21 @@ function expectedTrustlines(supply: Supply | null): number | null {
     : null
 }
 
-export function Holders({ asset, supply }: { asset: AssetId; supply: Supply | null }) {
+/** Held by the report, as the findings also depend on this scan. */
+export function useHolderScan(asset: AssetId, supply: Supply | null) {
   const expected = expectedTrustlines(supply)
   const requests = expected === null ? null : estimateRequests(expected)
-  const { job: scan, error, busy, act } = useJob<HolderScan>(
-    '/api/holders',
-    asset,
-    requests !== null && requests <= AUTO_START_REQUESTS,
-  )
+  const scan = useJob<HolderScan>('/api/holders', asset, requests !== null && requests <= AUTO_START_REQUESTS)
+  return { ...scan, expected, requests }
+}
+
+export function Holders({ scan: source }: { scan: ReturnType<typeof useHolderScan> }) {
+  const { job: scan, error, busy, act, expected, requests } = source
   const failure = error && <JobFailure error={error} onReconnect={() => act('read')} />
 
   if (!scan || scan.state === 'not_started') {
     return (
-      <section className="report-section">
+      <section className="report-section" id="holders">
         <header>
           <h3>{TITLE}</h3>
           <span className="status status-not_applicable">{scan ? 'Not started' : 'Loading'}</span>
@@ -78,6 +80,7 @@ export function Holders({ asset, supply }: { asset: AssetId; supply: Supply | nu
 
   return (
     <ReportSection
+      id="holders"
       title={TITLE}
       section={section}
       statusLabel={state === 'running' ? 'Scanning, partial' : undefined}

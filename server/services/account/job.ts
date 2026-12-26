@@ -44,6 +44,8 @@ export interface AccountOptions {
   asset: AssetId
   account: string
   idleMs?: number
+  /** False skips checking the largest transfers, when only the history is needed. */
+  verifyLargest?: boolean
 }
 
 const codeOf = (key: string) => (key === 'native' ? 'XLM' : key.split(':')[0]!)
@@ -229,6 +231,7 @@ export function createAccountJob(options: AccountOptions) {
       return gap !== undefined
     },
     onDrained() {
+      if (options.verifyLargest === false) return
       const unchecked = new Set(activity.largest.map(({ item }) => item.operation).filter((id) => !verified.has(id)))
       for (const id of unchecked) verified.add(id)
       runner.add([...unchecked].map((operation) => ({ kind: 'verify', operation })))
@@ -237,6 +240,7 @@ export function createAccountJob(options: AccountOptions) {
   runner.add([{ kind: 'profile' }, { kind: 'creation' }, { kind: 'window' }])
 
   return {
+    evidence: activity.evidence,
     start: () => runner.start(),
     pause: runner.pause,
     settled: runner.settled,

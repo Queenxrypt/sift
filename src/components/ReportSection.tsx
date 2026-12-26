@@ -48,6 +48,7 @@ function CoverageDetails({ coverage }: { coverage: Coverage }) {
 }
 
 interface Props<T> {
+  id?: string
   title: string
   section: Section<T>
   /** Replaces the coverage label while work is under way. */
@@ -58,10 +59,10 @@ interface Props<T> {
 }
 
 /** Common frame for report sections: status, content, caveats, evidence. */
-export function ReportSection<T>({ title, section, statusLabel, lead, children }: Props<T>) {
+export function ReportSection<T>({ id, title, section, statusLabel, lead, children }: Props<T>) {
   const { coverage, data, notes } = section
   return (
-    <section className="report-section">
+    <section className="report-section" id={id}>
       <header>
         <h3>{title}</h3>
         <span className={`status status-${coverage.status}`}>{statusLabel ?? STATUS_LABELS[coverage.status]}</span>

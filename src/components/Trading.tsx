@@ -9,18 +9,20 @@ import { TradingView } from './TradingView.tsx'
 
 const TITLE = 'Trading pairs and activity'
 
-export function Trading({ asset, supply }: { asset: AssetId; supply: Supply | null }) {
+/** Held by the report, as the findings also depend on this scan. */
+export function useTradingScan(asset: AssetId, supply: Supply | null) {
   const pools = supply?.components.find((row) => row.key === 'liquidity_pools')?.count ?? null
-  const { job, error, busy, act } = useJob<TradingJob>(
-    '/api/trading',
-    asset,
-    pools !== null && pools <= AUTO_START_POOLS,
-  )
+  const scan = useJob<TradingJob>('/api/trading', asset, pools !== null && pools <= AUTO_START_POOLS)
+  return { ...scan, pools }
+}
+
+export function Trading({ asset, scan }: { asset: AssetId; scan: ReturnType<typeof useTradingScan> }) {
+  const { job, error, busy, act, pools } = scan
   const failure = error && <JobFailure error={error} onReconnect={() => act('read')} />
 
   if (!job || job.state === 'not_started') {
     return (
-      <section className="report-section">
+      <section className="report-section" id="trading">
         <header>
           <h3>{TITLE}</h3>
           <span className="status status-not_applicable">{job ? 'Not started' : 'Loading'}</span>
@@ -53,6 +55,7 @@ export function Trading({ asset, supply }: { asset: AssetId; supply: Supply | nu
 
   return (
     <ReportSection
+      id="trading"
       title={TITLE}
       section={section}
       statusLabel={state === 'running' ? 'Scanning, partial' : undefined}
