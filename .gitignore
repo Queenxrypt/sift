@@ -2,3 +2,15 @@ node_modules/
 dist/
 *.log
 .env*
+coverage/
+*.tsbuildinfo
+*.pem
+*.key
+.npmrc
+.claude/settings.local.json
+CLAUDE.local.md
+.vscode/
+.idea/
+.vercel/
+.DS_Store
+Thumbs.db
