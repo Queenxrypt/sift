@@ -1,19 +1,27 @@
 import type { AssetId } from '../shared/assetId.ts'
+import type { HolderScan, HolderScanResult } from '../shared/holders.ts'
 import type { ApiError, AssetReport } from '../shared/report.ts'
 
 export type LookupResult = { ok: true; report: AssetReport } | { ok: false; error: ApiError }
 
+type Reply<T> = { ok: true; body: T } | { ok: false; error: ApiError }
+
 /** Rejects only when the request is aborted. Every other failure is a result. */
-export async function lookUpAsset(asset: AssetId, signal: AbortSignal): Promise<LookupResult> {
+async function request<T>(
+  path: string,
+  asset: AssetId,
+  init: RequestInit & { signal: AbortSignal },
+  extra: Record<string, string> = {},
+): Promise<Reply<T>> {
   try {
-    const query = new URLSearchParams({ code: asset.code, issuer: asset.issuer })
-    const response = await fetch(`/api/asset?${query}`, { signal })
+    const query = new URLSearchParams({ code: asset.code, issuer: asset.issuer, ...extra })
+    const response = await fetch(`${path}?${query}`, init)
     const body = await response.json()
     return response.ok
-      ? { ok: true, report: body as AssetReport }
+      ? { ok: true, body: body as T }
       : { ok: false, error: (body as { error: ApiError }).error }
   } catch (cause) {
-    if (signal.aborted) throw cause
+    if (init.signal.aborted) throw cause
     return {
       ok: false,
       error: {
@@ -22,4 +30,26 @@ export async function lookUpAsset(asset: AssetId, signal: AbortSignal): Promise<
       },
     }
   }
+}
+
+export async function lookUpAsset(asset: AssetId, signal: AbortSignal): Promise<LookupResult> {
+  const reply = await request<AssetReport>('/api/asset', asset, { signal })
+  return reply.ok ? { ok: true, report: reply.body } : reply
+}
+
+export type ScanAction = 'read' | 'start' | 'restart' | 'pause'
+
+export async function holderScan(
+  action: ScanAction,
+  asset: AssetId,
+  signal: AbortSignal,
+): Promise<HolderScanResult> {
+  const path = { read: '', start: '/start', restart: '/start', pause: '/pause' }[action]
+  const reply = await request<HolderScan>(
+    `/api/holders${path}`,
+    asset,
+    { signal, method: action === 'read' ? 'GET' : 'POST' },
+    action === 'restart' ? { restart: '1' } : {},
+  )
+  return reply.ok ? { ok: true, scan: reply.body } : reply
 }

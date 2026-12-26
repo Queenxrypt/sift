@@ -1,5 +1,6 @@
 import { groupDigits } from '../../shared/decimal.ts'
 import type { AssetFlags, AssetReport } from '../../shared/report.ts'
+import { Holders } from './Holders.tsx'
 import { ReportSection } from './ReportSection.tsx'
 import { SupplyTable } from './SupplyTable.tsx'
 
@@ -44,6 +45,8 @@ export function Report({ report }: { report: AssetReport }) {
         {(data) => <SupplyTable supply={data} />}
       </ReportSection>
 
+      <Holders asset={asset} supply={supply.data} />
+
       <ReportSection title="Issuer account" section={issuer}>
         {(data) => (
           <dl className="facts">
@@ -61,7 +64,7 @@ export function Report({ report }: { report: AssetReport }) {
       </ReportSection>
 
       <p className="scope-note">
-        This version covers asset identity, issuer and supply totals. Holders, trading, wallets and
+        This version covers asset identity, issuer, supply and holders. Trading, wallet activity and
         patterns have not been investigated.
       </p>
     </article>

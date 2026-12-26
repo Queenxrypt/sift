@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { validateAssetId } from '../shared/assetId.ts'
+import { type AssetId, validateAssetId } from '../shared/assetId.ts'
 import type { ApiError, ApiErrorCode } from '../shared/report.ts'
 import { createHorizonClient, HorizonError, type HorizonGet } from './horizon/client.ts'
 import { investigateAsset, LookupError } from './services/asset.ts'
+import { createHolderScans } from './services/holders/registry.ts'
 
 const HTTP_STATUS: Record<ApiErrorCode, number> = {
   invalid_input: 400,
@@ -38,12 +39,26 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
 
 /** Handles /api requests. Returns false when the request is not for the API. */
 export function createApi(get: HorizonGet = createHorizonClient()) {
+  const holders = createHolderScans(get)
+  const routes: Record<string, (asset: AssetId, query: URLSearchParams) => Promise<unknown>> = {
+    'GET /api/asset': (asset) => investigateAsset(get, asset),
+    'GET /api/holders': (asset) => holders.read(asset),
+    'POST /api/holders/start': (asset, query) => holders.start(asset, query.has('restart')),
+    'POST /api/holders/pause': (asset) => holders.pause(asset),
+  }
+
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     if (!url.pathname.startsWith('/api/')) return false
 
-    if (req.method !== 'GET' || url.pathname !== '/api/asset') {
+    const route = routes[`${req.method} ${url.pathname}`]
+    if (!route) {
       sendJson(res, 404, { error: { code: 'internal', message: 'Unknown API route.' } })
+      return true
+    }
+    // Stops other websites from starting large scans on this server.
+    if (req.method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') {
+      sendJson(res, 403, { error: { code: 'internal', message: 'Cross-site requests are not allowed.' } })
       return true
     }
     const input = validateAssetId(
@@ -60,7 +75,7 @@ export function createApi(get: HorizonGet = createHorizonClient()) {
       return true
     }
     try {
-      sendJson(res, 200, await investigateAsset(get, input.asset))
+      sendJson(res, 200, await route(input.asset, url.searchParams))
     } catch (cause) {
       const error = toApiError(cause)
       sendJson(res, HTTP_STATUS[error.code], { error })

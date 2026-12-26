@@ -49,14 +49,39 @@ This serves http://127.0.0.1:3000. Set `PORT` or `HOST` to change it.
 - Asset lookup: code, issuer, type, contract ID and issuer control flags.
 - Supply split across trustlines, claimable balances, liquidity pools and contracts.
 - Issuer account details.
+- Holder discovery: every trustline is read, with no fixed limit. Shows positive and zero balances,
+  the 50 largest accounts, top 10, 20 and 50 concentration, and balance distribution.
+- Liquidity pools listed separately, and holder totals checked against Horizon's supply figures.
 - Source, scope, ledger, retries, errors and coverage status for each section.
 
-Supply figures are Horizon's own aggregates. They have not been reconciled against individual
-holders, and the total is not a circulating supply figure.
+Supply figures are Horizon's own aggregates. The total is not a circulating supply figure.
+
+## How holder scans work
+
+Horizon's `/accounts?asset=` returns up to 200 accounts per page, ordered by account key. It cannot
+sort by balance, so finding the largest holders means reading every trustline.
+
+- The key space is split into ranges that are read in parallel, starting at 4 requests at a time, up to 12. The
+  number rises while Horizon is healthy and halves when requests fail or need a retry.
+- Only running totals and the 50 largest accounts are kept, so memory does not grow with the number
+  of holders. The browser receives only that summary.
+- Scans of up to 60 requests (12,000 trustlines) start on their own. Larger ones show an estimate
+  and wait for you to start them. There is no upper limit.
+- Scans can be paused and resumed. Progress survives a page reload but not a server restart. A scan
+  pauses after five minutes if no page is watching it.
+- Before a scan finishes, results are marked partial. A rank is shown as settled only when the
+  balance still to be read is smaller than that holding.
+
+Known limits:
+
+- Horizon has no endpoint that lists contract holders, so contracts appear as a total and a count.
+- Claimable balances are also shown as a total only.
+- Pages are read over time, not from a single ledger, so small differences are normal for an asset
+  that is being traded.
 
 ## Not built yet
 
-Holder discovery and concentration, trading-pair discovery and trade analysis, wallet and
+Individual contract holders, trading-pair discovery and trade analysis, wallet and
 transaction investigation, and pattern analysis. All remain in scope: see `PRD.md`.
 
 ## Structure
@@ -69,6 +94,7 @@ shared/            Types and logic used by both sides
 server/
   horizon/         Horizon client: timeouts, retries, error types
   services/        One module per investigation area
+    holders/       Holder scan: key ranges, running totals, analysis
   api.ts           /api routes, used in development and production
   index.ts         Production server
 src/               React interface

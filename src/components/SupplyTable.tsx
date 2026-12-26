@@ -1,10 +1,6 @@
 import { groupDigits } from '../../shared/decimal.ts'
 import type { Supply } from '../../shared/report.ts'
-
-function shareLabel(share: string | null, amount: string | null) {
-  if (share === null) return 'n/a'
-  return share === '0.00' && /[1-9]/.test(amount ?? '') ? '<0.01%' : `${share}%`
-}
+import { shareLabel } from '../format.ts'
 
 export function SupplyTable({ supply }: { supply: Supply }) {
   return (

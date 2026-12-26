@@ -14,7 +14,7 @@ export class LookupError extends Error {
   }
 }
 
-const SOURCE = 'Stellar Mainnet Horizon'
+export const SOURCE = 'Stellar Mainnet Horizon'
 const CURRENT_STATE = 'Current ledger state at retrieval. No historical window.'
 
 function coverageFrom(
@@ -87,34 +87,45 @@ async function getIssuer(get: HorizonGet, issuer: string): Promise<Section<Issue
   }
 }
 
-/** Validates a classic asset on Mainnet and builds the first report sections. */
-export async function investigateAsset(get: HorizonGet, asset: AssetId): Promise<AssetReport> {
-  const [response, issuer] = await Promise.all([
-    get<HorizonPage<HorizonAsset>>('/assets', {
-      asset_code: asset.code,
-      asset_issuer: asset.issuer,
-    }),
-    getIssuer(get, asset.issuer),
-  ])
-
+/** Reads one asset. Throws a LookupError when Horizon does not list it. */
+export async function getAssetRecord(get: HorizonGet, asset: AssetId) {
+  const response = await get<HorizonPage<HorizonAsset>>('/assets', {
+    asset_code: asset.code,
+    asset_issuer: asset.issuer,
+  })
   // Match exactly rather than trusting the filter: codes are case-sensitive.
   const record = response.body._embedded.records.find(
     (item) => item.asset_code === asset.code && item.asset_issuer === asset.issuer,
   )
   if (!record) {
-    if (issuer.coverage.status === 'not_applicable') {
-      throw new LookupError({
-        code: 'issuer_not_found',
-        message: 'No asset was found, and this issuer account does not exist on Stellar Mainnet.',
-        evidenceUrl: issuer.coverage.url,
-      })
-    }
     throw new LookupError({
       code: 'asset_not_found',
       message: `Horizon lists no asset with the code ${asset.code} from this issuer on Stellar Mainnet. Asset codes are case-sensitive.`,
       evidenceUrl: response.url,
     })
   }
+  return { response, record }
+}
+
+/** Validates a classic asset on Mainnet and builds the first report sections. */
+export async function investigateAsset(get: HorizonGet, asset: AssetId): Promise<AssetReport> {
+  const [lookup, issuer] = await Promise.all([
+    // Held as a value so that a missing issuer can give a more precise answer.
+    getAssetRecord(get, asset).catch((error: unknown) => {
+      if (error instanceof LookupError) return error
+      throw error
+    }),
+    getIssuer(get, asset.issuer),
+  ])
+  if (lookup instanceof LookupError) {
+    if (issuer.coverage.status !== 'not_applicable') throw lookup
+    throw new LookupError({
+      code: 'issuer_not_found',
+      message: 'No asset was found, and this issuer account does not exist on Stellar Mainnet.',
+      evidenceUrl: issuer.coverage.url,
+    })
+  }
+  const { response, record } = lookup
 
   const coverage = coverageFrom(
     response,
@@ -151,7 +162,7 @@ export async function investigateAsset(get: HorizonGet, asset: AssetId): Promise
         errors: missing.map((field) => `Horizon did not return ${field}.`),
       },
       notes: [
-        'These are aggregates calculated by Horizon. SIFT has not yet reconciled them against individual holder records.',
+        'These are aggregates calculated by Horizon. The holder section checks the trustline and liquidity pool totals against individual records.',
         'The total is not a circulating supply figure. It does not identify balances that are locked, reserved or controlled by the issuer.',
         'Trustline counts include accounts with a zero balance, so they are not holder counts.',
       ],

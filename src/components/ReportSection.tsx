@@ -29,7 +29,7 @@ function CoverageDetails({ coverage }: { coverage: Coverage }) {
         </dd>
         <dt>Pages and records</dt>
         <dd>
-          {coverage.pages} and {coverage.records},{' '}
+          {groupDigits(String(coverage.pages))} and {groupDigits(String(coverage.records))},{' '}
           {coverage.paginationComplete ? 'pagination complete' : 'pagination incomplete'}
         </dd>
         <dt>Retries</dt>
@@ -50,18 +50,23 @@ function CoverageDetails({ coverage }: { coverage: Coverage }) {
 interface Props<T> {
   title: string
   section: Section<T>
+  /** Replaces the coverage label while work is under way. */
+  statusLabel?: string
+  /** Shown above the data, for progress and controls. */
+  lead?: ReactNode
   children: (data: T) => ReactNode
 }
 
 /** Common frame for report sections: status, content, caveats, evidence. */
-export function ReportSection<T>({ title, section, children }: Props<T>) {
+export function ReportSection<T>({ title, section, statusLabel, lead, children }: Props<T>) {
   const { coverage, data, notes } = section
   return (
     <section className="report-section">
       <header>
         <h3>{title}</h3>
-        <span className={`status status-${coverage.status}`}>{STATUS_LABELS[coverage.status]}</span>
+        <span className={`status status-${coverage.status}`}>{statusLabel ?? STATUS_LABELS[coverage.status]}</span>
       </header>
+      {lead}
       {data !== null && children(data)}
       {notes.length > 0 && (
         <ul className="notes">

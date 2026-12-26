@@ -33,7 +33,24 @@ export interface HorizonByAuthorization<T> {
   unauthorized?: T
 }
 
+export interface HorizonBalance {
+  balance: string
+  asset_code?: string
+  asset_issuer?: string
+  is_authorized?: boolean
+  is_authorized_to_maintain_liabilities?: boolean
+}
+
+export interface HorizonPool {
+  id: string
+  reserves: { asset: string; amount: string }[]
+}
+
 export interface HorizonAccount {
+  account_id: string
+  balances: HorizonBalance[]
+  signers: { weight: number }[]
+  thresholds: { med_threshold: number }
   home_domain?: string
   last_modified_ledger?: number
   last_modified_time?: string
