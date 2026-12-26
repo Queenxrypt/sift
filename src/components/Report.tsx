@@ -1,5 +1,7 @@
 import { groupDigits } from '../../shared/decimal.ts'
 import type { AssetFlags, AssetReport } from '../../shared/report.ts'
+import { AccountLink } from './AccountLink.tsx'
+import { AccountSearch } from './AccountSearch.tsx'
 import { Holders } from './Holders.tsx'
 import { ReportSection } from './ReportSection.tsx'
 import { SupplyTable } from './SupplyTable.tsx'
@@ -25,7 +27,7 @@ export function Report({ report }: { report: AssetReport }) {
             <dt>Asset code</dt>
             <dd>{asset.code}</dd>
             <dt>Issuer</dt>
-            <dd className="address">{asset.issuer}</dd>
+            <dd><AccountLink address={asset.issuer} /></dd>
             <dt>Asset type</dt>
             <dd><code>{data.assetType}</code></dd>
             <dt>Asset contract ID</dt>
@@ -50,6 +52,8 @@ export function Report({ report }: { report: AssetReport }) {
 
       <Trading asset={asset} supply={supply.data} />
 
+      <AccountSearch asset={asset} />
+
       <ReportSection title="Issuer account" section={issuer}>
         {(data) => (
           <dl className="facts">
@@ -67,8 +71,8 @@ export function Report({ report }: { report: AssetReport }) {
       </ReportSection>
 
       <p className="scope-note">
-        This version covers asset identity, issuer, supply, holders and trading. Wallet activity
-        and patterns have not been investigated.
+        This version covers asset identity, issuer, supply, holders, trading and single
+        accounts. Patterns across accounts have not been investigated.
       </p>
     </article>
   )

@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type AssetId, splitCanonical, validateAssetId } from '../shared/assetId.ts'
+import { isPublicKey } from '../shared/strkey.ts'
 import { type LookupResult, lookUpAsset } from './api.ts'
+import { AccountNavigation, accountUrl } from './components/AccountLink.tsx'
+import { AccountPage } from './components/AccountPage.tsx'
 import { AssetForm } from './components/AssetForm.tsx'
 import { LookupFailure } from './components/LookupFailure.tsx'
 import { Report } from './components/Report.tsx'
@@ -12,9 +15,18 @@ function assetFromUrl(): AssetId | null {
   return result?.ok ? result.asset : null
 }
 
+/** Reads &account=G… so that an account investigation can be linked to. */
+function accountFromUrl(): string | null {
+  const account = new URLSearchParams(location.search).get('account') ?? ''
+  return isPublicKey(account) ? account : null
+}
+
 export function App() {
   const [asset, setAsset] = useState(assetFromUrl)
+  const [account, setAccount] = useState(accountFromUrl)
   const [result, setResult] = useState<LookupResult | null>(null)
+  /** Where the reader was in the report before opening an account. */
+  const reportScroll = useRef(0)
   const loading = asset !== null && result === null
 
   useEffect(() => {
@@ -26,7 +38,37 @@ export function App() {
     return () => controller.abort()
   }, [asset])
 
+  useEffect(() => {
+    const follow = () => setAccount(accountFromUrl())
+    addEventListener('popstate', follow)
+    return () => removeEventListener('popstate', follow)
+  }, [])
+
+  // Returning to the report puts the reader back where they left it.
+  useEffect(() => {
+    if (account === null) window.scrollTo(0, reportScroll.current)
+  }, [account])
+
+  const openAccount = useCallback(
+    (next: string) => {
+      if (!asset) return
+      if (!accountFromUrl()) reportScroll.current = window.scrollY
+      history.pushState(null, '', accountUrl(asset, next))
+      setAccount(next)
+    },
+    [asset],
+  )
+
+  function closeAccount() {
+    if (asset) history.pushState(null, '', `?asset=${asset.code}:${asset.issuer}`)
+    setAccount(null)
+  }
+
+  const navigation = useMemo(() => (asset ? { asset, openAccount } : null), [asset, openAccount])
+
   function investigate(next: AssetId) {
+    reportScroll.current = 0
+    setAccount(null)
     history.replaceState(null, '', `?asset=${next.code}:${next.issuer}`)
     setResult(null)
     setAsset({ ...next })
@@ -50,7 +92,23 @@ export function App() {
             <LookupFailure error={result.error} onRetry={() => investigate(asset)} />
           )}
         </div>
-        {result?.ok && <Report report={result.report} />}
+        {result?.ok && (
+          <AccountNavigation value={navigation}>
+            {account && (
+              <AccountPage
+                key={account}
+                asset={result.report.asset}
+                account={account}
+                supply={result.report.supply.data}
+                onClose={closeAccount}
+              />
+            )}
+            {/* Kept in place so that its scans carry on while an account is open. */}
+            <div hidden={account !== null}>
+              <Report report={result.report} />
+            </div>
+          </AccountNavigation>
+        )}
       </main>
     </>
   )

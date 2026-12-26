@@ -128,10 +128,10 @@ export function createRunner<T>(options: RunnerOptions<T>) {
       queue.push(...tasks)
       if (workers > 0) staff()
     },
-    /** Starts or resumes. Does nothing when running or finished. */
+    /** Starts or resumes. A finished job starts again only if tasks were added. */
     start(onRun?: () => void) {
       lastSeen = Date.now()
-      if (state !== 'paused') return
+      if (state === 'running' || (state === 'finished' && unfinished.size === 0)) return
       state = 'running'
       pauseReason = null
       const previous = running

@@ -53,6 +53,8 @@ This serves http://127.0.0.1:3000. Set `PORT` or `HOST` to change it.
   the 50 largest accounts, top 10, 20 and 50 concentration, and balance distribution.
 - Trading pairs found from Mainnet records, with trades, volume, monthly activity, active accounts
   and largest trades. Path payments are kept apart from order-book offers.
+- Account investigation: select any account address to see its balances, signers, creation, transfers,
+  counterparties, repeated transfers, activity over time, pools and contract calls.
 - Liquidity pools listed separately, and holder totals checked against Horizon's supply figures.
 - Source, scope, ledger, retries, errors and coverage status for each section.
 
@@ -106,16 +108,37 @@ Known limits:
 - Trade types, active accounts and largest trades cover only the trades read one by one.
 - Scans start on their own for assets in up to 100 pools. Others wait for you to start them.
 
+## How account investigation works
+
+Two lists are read for the account, newest first, and joined by operation ID:
+
+- `/accounts/{id}/operations` gives the type, the other party and the transaction hash.
+- `/accounts/{id}/effects` gives the exact balance change. It also shows the account's own offers
+  being filled by others, which the operations list leaves out.
+
+An operation is counted only once both lists have passed it, so every figure covers the same period.
+The first read is 10 pages. **Read older activity** adds 20 more each time.
+
+The result checks itself: current balance minus net flow gives the balance before the period. For an
+account read from its creation that must be zero, and the report says whether it is.
+
+- The 10 largest transfers are each looked up again and checked against their transaction.
+- A transfer is called repeated when the same amount goes to or comes from the same account at least
+  three times.
+- Creation details appear only for accounts created within the history Horizon keeps.
+- Contracts that an account calls are listed, but a contract itself cannot be investigated yet.
+- Accounts can be linked to with `?asset=CODE:ISSUER&account=G…`.
+
 ## Not built yet
 
-Individual contract holders, contract swaps, wallet and transaction investigation, and pattern
-analysis. All remain in scope: see `PRD.md`.
+Individual contract holders, contract swaps, and pattern analysis across accounts. All remain in scope: see `PRD.md`.
 
 ## Structure
 
 ```
 shared/            Types and logic used by both sides
   assetId.ts       Asset input parsing and validation
+  strkey.ts        Account and contract address encoding
   decimal.ts       Exact decimal arithmetic
   report.ts        Report, section and coverage types
 server/
@@ -124,6 +147,7 @@ server/
   services/        One module per investigation area
     holders/       Holder scan: key ranges, running totals, analysis
     trading/       Pair discovery, trade classification, totals
+    account/       Account profile, joined history, activity analysis
   api.ts           /api routes, used in development and production
   index.ts         Production server
 src/               React interface

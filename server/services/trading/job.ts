@@ -12,6 +12,7 @@ import type {
   TradingProgress,
 } from '../../../shared/trading.ts'
 import { HORIZON_URL, HorizonError, type HorizonGet } from '../../horizon/client.ts'
+import { readHistoryStart } from '../../horizon/history.ts'
 import type { Limiter } from '../../horizon/limiter.ts'
 import type {
   HorizonAssetRef,
@@ -136,7 +137,7 @@ export function createTradingJob(options: TradingOptions) {
   let operationsFailed = 0
   let historyStart: string | null = null
 
-  async function request<T>(path: string, params: Record<string, string>) {
+  async function request<T>(path: string, params: Record<string, string> = {}) {
     const response = await get<T>(path, params)
     requests++
     retries += response.retries
@@ -358,10 +359,8 @@ export function createTradingJob(options: TradingOptions) {
         return { healthy, done: true }
       }
       case 'window': {
-        const root = await request<{ history_elder_ledger?: number }>('/', {})
-        const first = await request<{ closed_at?: string }>(`/ledgers/${root.body?.history_elder_ledger}`, {})
-        historyStart = first.body?.closed_at ?? null
-        return { healthy: root.healthy && first.healthy, done: true }
+        historyStart = await readHistoryStart(request)
+        return { healthy: true, done: true }
       }
     }
   }
@@ -457,7 +456,7 @@ export function createTradingJob(options: TradingOptions) {
       }
     }
     return {
-      historyStart: historyStart && utcDay(historyStart),
+      historyStart,
       pairsFound: all.length,
       pairsRead: all.filter((pair) => pair.read).length,
       pairsTraded: traded.length,
@@ -553,7 +552,7 @@ export function createTradingJob(options: TradingOptions) {
             endpoint: 'GET /offers, /liquidity_pools, /trades, /trade_aggregations, /accounts and /operations',
             url: `${HORIZON_URL}/offers?selling=${assetKey}&limit=${PAGE_SIZE}`,
             scope: `asset=${assetKey}, with ${data.pairsFound} counterpart assets.`,
-            timeWindow: `All trades kept by Horizon${historyStart ? `, from ${utcDay(historyStart)}` : ' (start date not returned)'}. Read between ${startedAt.slice(0, 19).replace('T', ' ')} and ${updatedAt.slice(0, 19).replace('T', ' ')} UTC.`,
+            timeWindow: `All trades kept by Horizon${historyStart ? `, from ${historyStart}` : ' (start date not returned)'}. Read between ${startedAt.slice(0, 19).replace('T', ' ')} and ${updatedAt.slice(0, 19).replace('T', ' ')} UTC.`,
             pages: requests,
             records,
             paginationComplete: state === 'finished',

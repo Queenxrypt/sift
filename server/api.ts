@@ -5,9 +5,16 @@ import { createHorizonClient, HorizonError, type HorizonGet } from './horizon/cl
 import { getAssetRecord, investigateAsset, LookupError } from './services/asset.ts'
 import { createLimiter } from './horizon/limiter.ts'
 import { createJobRegistry } from './jobs/registry.ts'
+import { isPublicKey } from '../shared/strkey.ts'
+import { createAccountJob } from './services/account/job.ts'
 import { createScan } from './services/holders/scan.ts'
 import { analyseSupply } from './services/supply.ts'
 import { createTradingJob } from './services/trading/job.ts'
+
+interface AccountTarget {
+  asset: AssetId
+  account: string
+}
 
 const HTTP_STATUS: Record<ApiErrorCode, number> = {
   invalid_input: 400,
@@ -45,7 +52,8 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
 export function createApi(get: HorizonGet = createHorizonClient()) {
   // One limiter for every job keeps the total load on Horizon bounded.
   const limiter = createLimiter()
-  const holders = createJobRegistry((asset) =>
+  const assetKey = (asset: AssetId) => `${asset.code}:${asset.issuer}`
+  const holders = createJobRegistry(assetKey, (asset: AssetId) =>
     createScan({
       get,
       limiter,
@@ -53,10 +61,21 @@ export function createApi(get: HorizonGet = createHorizonClient()) {
       readSupply: async () => analyseSupply((await getAssetRecord(get, asset)).record).supply,
     }),
   )
-  const trading = createJobRegistry(async (asset) => {
+  const trading = createJobRegistry(assetKey, async (asset: AssetId) => {
     await getAssetRecord(get, asset)
     return createTradingJob({ get, limiter, asset })
   })
+  const accounts = createJobRegistry(
+    (target: AccountTarget) => `${assetKey(target.asset)} ${target.account}`,
+    ({ asset, account }: AccountTarget) => createAccountJob({ get, limiter, asset, account }),
+  )
+  const targetOf = (asset: AssetId, query: URLSearchParams): AccountTarget => {
+    const account = query.get('account') ?? ''
+    if (!isPublicKey(account)) {
+      throw new LookupError({ code: 'invalid_input', message: 'That is not a valid Stellar account address.' })
+    }
+    return { asset, account }
+  }
   const routes: Record<string, (asset: AssetId, query: URLSearchParams) => Promise<unknown>> = {
     'GET /api/asset': (asset) => investigateAsset(get, asset),
     'GET /api/holders': (asset) => holders.read(asset),
@@ -65,6 +84,14 @@ export function createApi(get: HorizonGet = createHorizonClient()) {
     'GET /api/trading': (asset) => trading.read(asset),
     'POST /api/trading/start': (asset, query) => trading.start(asset, query.has('restart')),
     'POST /api/trading/pause': (asset) => trading.pause(asset),
+    'GET /api/account': async (asset, query) => accounts.read(targetOf(asset, query)),
+    'POST /api/account/start': async (asset, query) => accounts.start(targetOf(asset, query), query.has('restart')),
+    'POST /api/account/pause': async (asset, query) => accounts.pause(targetOf(asset, query)),
+    'POST /api/account/older': async (asset, query) => {
+      const target = targetOf(asset, query)
+      ;(await accounts.find(target))?.readOlder()
+      return accounts.read(target)
+    },
   }
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {

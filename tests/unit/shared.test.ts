@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isPublicKey, splitCanonical, validateAssetId } from '../../shared/assetId.ts'
+import { splitCanonical, validateAssetId } from '../../shared/assetId.ts'
 import { groupDigits, parseAmount, percentOf, sumAmounts } from '../../shared/decimal.ts'
+import { encodeContractId, isPublicKey } from '../../shared/strkey.ts'
 
 const ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'
 
@@ -10,6 +11,12 @@ test('accepts real keys and rejects a single mistyped character', () => {
   assert.ok(isPublicKey('GDIEKKIQWMIZ4LD3RP3ABPN7X5KEAEWYMR634BRHB7EULIMEVREWLF3G'))
   assert.ok(!isPublicKey(ISSUER.replace('ZSEJ', 'ZSEK')))
   assert.ok(!isPublicKey(ISSUER.slice(0, -1)))
+})
+
+test('encodes a contract ID', () => {
+  // The contract ID that Mainnet Horizon reports for USDC, and its raw bytes.
+  const raw = Buffer.from('adefce59aee52968f76061d494c2525b75659fa4296a65f499ef29e56477e496', 'hex')
+  assert.equal(encodeContractId(raw), 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75')
 })
 
 test('validates both fields, trims, and preserves code case', () => {

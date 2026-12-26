@@ -37,7 +37,7 @@ export async function lookUpAsset(asset: AssetId, signal: AbortSignal): Promise<
   return reply.ok ? { ok: true, report: reply.body } : reply
 }
 
-export type JobAction = 'read' | 'start' | 'restart' | 'pause'
+export type JobAction = 'read' | 'start' | 'restart' | 'pause' | 'older'
 
 /** Reads or controls a server job such as /api/holders. */
 export async function controlJob<J>(
@@ -45,13 +45,14 @@ export async function controlJob<J>(
   action: JobAction,
   asset: AssetId,
   signal: AbortSignal,
+  account?: string,
 ): Promise<JobResult<J>> {
-  const path = { read: '', start: '/start', restart: '/start', pause: '/pause' }[action]
+  const path = { read: '', start: '/start', restart: '/start', pause: '/pause', older: '/older' }[action]
   const reply = await request<J>(
     `${base}${path}`,
     asset,
     { signal, method: action === 'read' ? 'GET' : 'POST' },
-    action === 'restart' ? { restart: '1' } : {},
+    { ...(action === 'restart' && { restart: '1' }), ...(account && { account }) },
   )
   return reply.ok ? { ok: true, job: reply.body } : reply
 }

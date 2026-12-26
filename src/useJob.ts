@@ -6,7 +6,12 @@ import { controlJob, type JobAction } from './api.ts'
 const POLL_MS = 1000
 
 /** Runs one action on a server job, then polls while the job is running. */
-export function useJob<J extends { state: string }>(base: string, asset: AssetId, autoStart: boolean) {
+export function useJob<J extends { state: string }>(
+  base: string,
+  asset: AssetId,
+  autoStart: boolean,
+  account?: string,
+) {
   const [job, setJob] = useState<J | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const [busy, setBusy] = useState(false)
@@ -25,9 +30,9 @@ export function useJob<J extends { state: string }>(base: string, asset: AssetId
       const { signal } = current
       if (action !== 'read') setBusy(true)
       try {
-        let result = await controlJob<J>(base, action, target, signal)
+        let result = await controlJob<J>(base, action, target, signal, account)
         if (first && autoStart && result.ok && result.job.state === 'not_started') {
-          result = await controlJob<J>(base, 'start', target, signal)
+          result = await controlJob<J>(base, 'start', target, signal, account)
         }
         if (signal.aborted) return
         setBusy(false)
@@ -46,7 +51,7 @@ export function useJob<J extends { state: string }>(base: string, asset: AssetId
       clearTimeout(timer)
       current.abort()
     }
-  }, [base, code, issuer, autoStart])
+  }, [base, code, issuer, autoStart, account])
 
   return { job, error, busy, act: (action: JobAction) => perform.current(action) }
 }

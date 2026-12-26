@@ -1,4 +1,3 @@
-import type { AssetId } from '../../shared/assetId.ts'
 import type { Job, StartedJob } from '../../shared/jobs.ts'
 
 /** A finished job is a small summary, so keeping several costs little. */
@@ -12,9 +11,11 @@ export interface RunningJob<P, D> {
 }
 
 /** Jobs held in server memory, so a page reload does not lose progress. */
-export function createJobRegistry<P, D>(create: (asset: AssetId) => Promise<RunningJob<P, D>>) {
-  const jobs = new Map<string, Promise<RunningJob<P, D>>>()
-  const keyOf = (asset: AssetId) => `${asset.code}:${asset.issuer}`
+export function createJobRegistry<T, P, D, J extends RunningJob<P, D> = RunningJob<P, D>>(
+  keyOf: (target: T) => string,
+  create: (target: T) => J | Promise<J>,
+) {
+  const jobs = new Map<string, Promise<J>>()
 
   async function makeRoom() {
     for (const [key, pending] of jobs) {
@@ -24,15 +25,17 @@ export function createJobRegistry<P, D>(create: (asset: AssetId) => Promise<Runn
     }
   }
 
-  async function read(asset: AssetId): Promise<Job<P, D>> {
-    const job = await jobs.get(keyOf(asset))
+  async function read(target: T): Promise<Job<P, D>> {
+    const job = await jobs.get(keyOf(target))
     return job ? job.snapshot() : { state: 'not_started' }
   }
 
   return {
     read,
-    async start(asset: AssetId, restart: boolean): Promise<Job<P, D>> {
-      const key = keyOf(asset)
+    /** The live job, for actions beyond start and pause. */
+    find: (target: T) => jobs.get(keyOf(target)),
+    async start(target: T, restart: boolean): Promise<Job<P, D>> {
+      const key = keyOf(target)
       const existing = jobs.get(key)
       if (existing && restart && (await existing).state !== 'running' && jobs.get(key) === existing) {
         jobs.delete(key)
@@ -40,7 +43,7 @@ export function createJobRegistry<P, D>(create: (asset: AssetId) => Promise<Runn
       if (!jobs.has(key)) await makeRoom()
       let pending = jobs.get(key)
       if (!pending) {
-        pending = create(asset)
+        pending = Promise.resolve(create(target))
         jobs.set(key, pending)
         pending.catch(() => jobs.delete(key))
       }
@@ -48,9 +51,9 @@ export function createJobRegistry<P, D>(create: (asset: AssetId) => Promise<Runn
       job.start()
       return job.snapshot()
     },
-    async pause(asset: AssetId): Promise<Job<P, D>> {
-      ;(await jobs.get(keyOf(asset)))?.pause()
-      return read(asset)
+    async pause(target: T): Promise<Job<P, D>> {
+      ;(await jobs.get(keyOf(target)))?.pause()
+      return read(target)
     },
   }
 }

@@ -35,6 +35,10 @@ export interface HorizonByAuthorization<T> {
 
 export interface HorizonBalance {
   balance: string
+  asset_type?: string
+  limit?: string
+  selling_liabilities?: string
+  liquidity_pool_id?: string
   asset_code?: string
   asset_issuer?: string
   is_authorized?: boolean
@@ -102,11 +106,81 @@ export interface HorizonTradeEffect {
   bought?: { asset: string }
 }
 
+/** Fields SIFT reads from any operation type. Most apply to only a few. */
+export interface HorizonOperation {
+  id: string
+  paging_token: string
+  type: string
+  created_at: string
+  source_account: string
+  transaction_hash: string
+  transaction_successful: boolean
+  transaction?: { ledger?: number; memo?: string; operation_count?: number }
+  from?: string
+  to?: string
+  account?: string
+  into?: string
+  funder?: string
+  trustor?: string
+  starting_balance?: string
+  amount?: string
+  asset_type?: string
+  asset_code?: string
+  asset_issuer?: string
+  limit?: string
+  claimants?: { destination: string }[]
+  name?: string
+  value?: string
+  signer_key?: string
+  signer_weight?: number
+  master_key_weight?: number
+  low_threshold?: number
+  med_threshold?: number
+  high_threshold?: number
+  home_domain?: string
+  set_flags_s?: string[]
+  clear_flags_s?: string[]
+  parameters?: { type: string; value: string }[]
+  asset_balance_changes?: {
+    asset_type?: string
+    asset_code?: string
+    asset_issuer?: string
+    from?: string
+    to?: string
+    amount: string
+  }[]
+}
+
+/** Fields SIFT reads from effects that change a balance. */
+export interface HorizonEffect {
+  paging_token: string
+  type: string
+  created_at: string
+  amount?: string
+  asset_type?: string
+  asset_code?: string
+  asset_issuer?: string
+  seller?: string
+  sold_amount?: string
+  sold_asset_type?: string
+  sold_asset_code?: string
+  sold_asset_issuer?: string
+  bought_amount?: string
+  bought_asset_type?: string
+  bought_asset_code?: string
+  bought_asset_issuer?: string
+  reserves_deposited?: { asset: string; amount: string }[]
+  reserves_received?: { asset: string; amount: string }[]
+}
+
 export interface HorizonAccount {
   account_id: string
   balances: HorizonBalance[]
-  signers: { weight: number }[]
-  thresholds: { med_threshold: number }
+  signers: { weight: number; key?: string; type?: string }[]
+  thresholds: { med_threshold: number; low_threshold?: number; high_threshold?: number }
+  flags?: HorizonFlags
+  data?: Record<string, string>
+  sponsor?: string
   home_domain?: string
   last_modified_ledger?: number
   last_modified_time?: string

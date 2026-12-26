@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { groupDigits } from '../../shared/decimal.ts'
 import type { Holder, HolderAnalysis, ReconciliationRow } from '../../shared/holders.ts'
+import { AccountLink } from './AccountLink.tsx'
 import { Bar } from './Bar.tsx'
 import { count, plural, shareLabel } from '../format.ts'
 
@@ -13,7 +14,7 @@ function holderDetails(holder: Holder): string {
   if (holder.authorization === 'maintain_liabilities') details.push('Limited authorization')
   if (holder.authorization === 'unauthorized') details.push('Not authorized by issuer')
   if (holder.homeDomain) details.push(`States home domain ${holder.homeDomain}`)
-  return details.join('. ')
+  return details.map((detail) => `${detail}.`).join(' ')
 }
 
 function Finding({ data, finished }: { data: HolderAnalysis; finished: boolean }) {
@@ -102,10 +103,11 @@ function Largest({ data, finished }: { data: HolderAnalysis; finished: boolean }
             <tr key={holder.account}>
               <th scope="row">
                 <span className="rank">{index + 1}</span>
-                <a className="address" href={holder.evidenceUrl} target="_blank" rel="noreferrer">
-                  {holder.account}
-                </a>
-                <span className="detail">{holderDetails(holder)}</span>
+                <AccountLink address={holder.account} />
+                <span className="detail">
+                  {holderDetails(holder)}{' '}
+                  <a href={holder.evidenceUrl} target="_blank" rel="noreferrer">Horizon record</a>
+                </span>
               </th>
               <td className="number">{groupDigits(holder.balance)}</td>
               <td className="number">{shareLabel(holder.shareOfSupply, holder.balance)}</td>

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { groupDigits, percentOf } from '../../shared/decimal.ts'
 import type { PairActivity, TradeKind, TradingAnalysis } from '../../shared/trading.ts'
 import { count, plural, shareLabel } from '../format.ts'
+import { AccountLink } from './AccountLink.tsx'
 import { Bar } from './Bar.tsx'
 
 const SHOWN_FIRST = 10
@@ -238,12 +239,11 @@ function Accounts({ data, code }: ViewProps) {
           {data.accounts.map((row) => (
             <tr key={row.account}>
               <th scope="row">
-                <a className="address" href={row.evidenceUrl} target="_blank" rel="noreferrer">
-                  {row.account}
-                </a>
-                {row.asMaker > 0 && (
-                  <span className="detail">{plural(row.asMaker, 'trade')} filled by its own resting offers</span>
-                )}
+                <AccountLink address={row.account} />
+                <span className="detail">
+                  {row.asMaker > 0 && `${plural(row.asMaker, 'trade')} filled by its own resting offers. `}
+                  <a href={row.evidenceUrl} target="_blank" rel="noreferrer">Horizon record</a>
+                </span>
               </th>
               <td className="number">{groupDigits(row.volume)}</td>
               <td className="number">{shareText(row.trades, data.detail.trades)}</td>
