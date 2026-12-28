@@ -62,7 +62,8 @@ interface ViewProps {
   supply: Supply | null
   finished: boolean
   busy: boolean
-  onOlder: () => void
+  /** Null in a saved report, which cannot read more. */
+  onOlder: (() => void) | null
 }
 
 function Finding({ data, asset, finished }: ViewProps) {
@@ -204,9 +205,11 @@ function Flows({ data, asset, busy, finished, onOlder }: ViewProps) {
             This covers activity back to {activity.from ? minute(activity.from) : 'an unknown date'}.
             Older records exist and are not included in any figure here.
           </p>
-          <button type="button" className="secondary" disabled={busy} onClick={onOlder}>
-            Read older activity
-          </button>
+          {onOlder && (
+            <button type="button" className="secondary" disabled={busy} onClick={onOlder}>
+              Read older activity
+            </button>
+          )}
         </div>
       )}
     </>

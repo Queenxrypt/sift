@@ -2,6 +2,7 @@ import { groupDigits, parseAmount } from '../../../shared/decimal.ts'
 import type { Evidence, Finding, FindingCategory } from '../../../shared/patterns.ts'
 import { accountEvidence, day, operationEvidence, supplyOf } from './input.ts'
 import { amount, big, found, knownShare, none, notChecked, number, type Rule, times } from './rule.ts'
+import { partialHolders } from './holders.ts'
 import { unreadTrades } from './trading.ts'
 
 const HOLDER_RANKS = 50
@@ -35,6 +36,7 @@ export const holdersWhoTrade: Rule = {
     const active = new Set([...top((a, b) => b.trades - a.trades), ...top((a, b) => big(a.volume, b.volume))])
     const both = input.holders.data.holders.slice(0, HOLDER_RANKS).flatMap((holder, index) => (active.has(holder.account) && parseAmount(holder.balance) * MIN_HOLDING >= supplyOf(input) ? [{ holder, rank: index + 1, ...counts.get(holder.account)! }] : []))
     const complete = input.holders.complete && input.trading.complete
+    const allTrades = input.trading.complete && input.trading.pairs.every((pair) => pair.tradesComplete)
     if (both.length === 0) {
       const unread = unreadTrades(input.trading.pairs)
       if (complete && unread) return notChecked(`No match in the trades read, but ${unread}.`)
@@ -57,9 +59,16 @@ export const holdersWhoTrade: Rule = {
       period: `Balances as read by ${day(input.holders.readAt)}, with trades from ${day(rows.reduce((min, row) => (row.at < min ? row.at : min), rows[0]!.at))}.`,
       method: 'Compare the 50 largest accounts with the ten most active by number of trades and the ten most active by volume. Holders need at least 0.1% of supply.',
       thresholdReason: 'Fifty and ten match the rankings elsewhere in this report, so each match can be checked. The 0.1% minimum leaves out high ranks with very small balances.',
-      strength: complete && input.trading.pairs.every((pair) => pair.tradesComplete) ? 'strong' : 'limited',
-      strengthReason: 'Balances are exact, but activity is ranked on up to 1,000 of the latest trades in each pair.',
-      limitations: ['Only the 20 busiest pairs are examined.', 'Accounts that traded earlier, but not recently, can be missed.'],
+      strength: input.holders.complete && allTrades ? 'strong' : 'limited',
+      strengthReason: !input.holders.complete
+        ? 'Balances were read directly, but other large holders may be missing.'
+        : allTrades
+          ? 'Every trustline, and every trade kept for the pairs examined, was read.'
+          : 'Balances are exact, but activity is ranked on the trades read, which are up to 1,000 of the latest in each pair.',
+      limitations: [
+        ...(input.holders.complete ? [] : [partialHolders]),
+        ...(input.trading.complete ? [] : ['The trading scan did not finish, so other active traders may be missing.']),
+        'Only the 20 busiest pairs are examined.', 'Accounts that traded earlier, but not recently, can be missed.'],
       related: ['top-holders', 'trading-concentration'],
     })
   },

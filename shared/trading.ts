@@ -86,6 +86,8 @@ export interface OrderBookCoverage {
   unread: { code: string; from: string | null }[]
   /** Pairs whose older trades Horizon could not return. */
   failed: number
+  /** True when no more can be kept, so older trades can no longer be read. */
+  full: boolean
 }
 
 export interface TradingAnalysis {
@@ -112,6 +114,8 @@ export interface TradingProgress {
   pairsFound: number
   pairsRead: number
   requests: number
+  /** The fewest still to make for the work found so far. */
+  requestsLeft: number
   olderPages: number
 }
 

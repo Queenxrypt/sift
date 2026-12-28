@@ -7,7 +7,7 @@ import { createHorizonClient, HorizonError, type HorizonGet } from '../../server
 import { createLimiter } from '../../server/horizon/limiter.ts'
 import type { HorizonAccount } from '../../server/horizon/types.ts'
 import { splitKeySpace } from '../../server/services/holders/ranges.ts'
-import { createScan, describeAccount } from '../../server/services/holders/scan.ts'
+import { createScan, describeAccount, nextPageSize } from '../../server/services/holders/scan.ts'
 import { createTally } from '../../server/services/holders/tally.ts'
 import { analyseHolders } from '../../server/services/holders/analysis.ts'
 import { analyseSupply } from '../../server/services/supply.ts'
@@ -51,6 +51,9 @@ function supplyOf(trustlines: string, count: number, contracts = '0.0000000'): S
 }
 
 interface World {
+  /** Size in bytes that each account adds to a page. */
+  weight?: number
+
   accounts: HorizonAccount[]
   pools?: { id: string; reserves: { asset: string; amount: string }[] }[]
   /** Runs before each page. Throw here to fail the request. */
@@ -66,10 +69,12 @@ function harness(world: World, options: { idleMs?: number } = {}) {
   const sorted = world.accounts.toSorted((a, b) => (a.account_id < b.account_id ? -1 : 1))
   const total = sumAmounts(sorted.map((item) => item.balances[1]!.balance))
   const requested: string[] = []
+  const limits: number[] = []
   const get: HorizonGet = async (path, params = {}) => {
     const cursor = params.cursor ?? ''
     await world.before?.(path, cursor)
     requested.push(`${path}?${cursor}`)
+    limits.push(Number(params.limit))
     const limit = Number(params.limit)
     let records: unknown[]
     if (path === '/accounts') {
@@ -86,6 +91,7 @@ function harness(world: World, options: { idleMs?: number } = {}) {
       retries: 0,
       retrievedAt: '2026-12-26T12:00:00.000Z',
       latestLedger: 1,
+      size: records.length * (world.weight ?? 0),
     }
   }
   const supply = supplyOf(world.reported ?? total, sorted.length, world.contracts)
@@ -96,7 +102,7 @@ function harness(world: World, options: { idleMs?: number } = {}) {
     readSupply: async () => supply,
     ...options,
   })
-  return { scan, total, requested }
+  return { scan, total, requested, limits }
 }
 
 const many = (length: number) =>
@@ -328,6 +334,7 @@ test('a page that arrives after client retries slows the scan', async () => {
   let calls = 0
   const get = createHorizonClient({
     backoffMs: 1,
+    limitBackoffMs: 1,
     fetch: async () =>
       ++calls === 1
         ? new Response('', { status: 429 })
@@ -354,4 +361,50 @@ test('shares of supply are withheld when a supply location is missing', async ()
   assert.deepEqual([data.concentration[0]!.shareOfSupply, data.concentration[0]!.maxShareOfSupply, data.holders[0]!.shareOfSupply], [null, null, null])
   // Trustline totals were all returned, so that share still stands.
   assert.equal(data.concentration[0]!.shareOfTrustlines, '100.00')
+})
+
+test('pages shrink for large accounts, and still read every one once', async () => {
+  assert.deepEqual([1_000, 30_000, 140_000, 400_000].map((each) => nextPageSize(each * 50, 50)), [200, 50, 50, 20])
+  for (const [weight, sizes] of [[1_000, [50, 200]], [140_000, [50]], [400_000, [20, 50]]] as const) {
+    // Counts that end a range exactly on a page boundary are the risky ones.
+    for (const count of [50, 200, 1_000, 1_237]) {
+      const { data, total, limits, snapshot } = await finish({ accounts: many(count), weight })
+      assert.equal(data.trustlinesFound, count, `${weight} ${count}`)
+      assert.equal(data.reconciliation[0]!.found, total)
+      assert.ok(snapshot.state === 'finished' && snapshot.section.coverage.status === 'complete')
+      assert.ok(limits.every((limit) => limit === 200 || (sizes as readonly number[]).includes(limit)))
+    }
+  }
+  const { limits } = await finish({ accounts: many(5_000), weight: 400_000 })
+  assert.ok(limits.filter((limit) => limit === 20).length > 200)
+})
+
+test('a page that times out is asked for again in a smaller size', async () => {
+  let failures = 0
+  const world: World = { accounts: many(2_000), weight: 1_000 }
+  const { scan: pending, limits, total } = harness({ ...world, before: (path, cursor) => {
+    if (path === '/accounts' && cursor.length > 3 && failures < 1 && ++failures) throw new HorizonError('timeout', 'Late.', '', 2)
+  } })
+  const scan = await pending
+  scan.start()
+  await scan.settled()
+  assert.equal(dataOf(scan.snapshot()).reconciliation[0]!.found, total)
+  assert.equal(scan.state, 'finished')
+  assert.ok(limits.filter((limit) => limit === 50).length > 4)
+})
+
+test('a record that could not be read keeps the scan from being complete', async () => {
+  const accounts = [account(keyFor(1), '5'), account(keyFor(2), '3')]
+  const { scan: pending } = harness({ accounts, reported: '8' })
+  accounts[1]!.balances[1]!.asset_code = 'OTHER'
+  const scan = await pending
+  scan.start()
+  await scan.settled()
+  const snapshot = scan.snapshot()
+  assert.ok(snapshot.state === 'finished' && snapshot.section.coverage.status === 'partial')
+  assert.match(snapshot.section.coverage.errors.join(' '), /1 records did not show a balance/)
+  const data = dataOf(snapshot)
+  assert.equal(data.reconciliation[0]!.status, 'incomplete')
+  // Three units are unaccounted for, which cannot displace the holder of five.
+  assert.deepEqual([data.holders[0]!.rankConfirmed, data.concentration[0]!.maxShareOfSupply], [true, '100.00'])
 })

@@ -12,9 +12,9 @@ import type {
 } from '../../shared/patterns.ts'
 import type { TradingJob } from '../../shared/trading.ts'
 import { count, plural } from '../format.ts'
-import type { useJob } from '../useJob.ts'
+import type { JobSource } from '../followJob.ts'
 import { AccountLink } from './AccountLink.tsx'
-import { JobFailure, JobProgress } from './JobStatus.tsx'
+import { JobFailure, JobProgress, LOST_TEXT, RestartButton, workLabel } from './JobStatus.tsx'
 import { ReportSection } from './ReportSection.tsx'
 
 const TITLE = 'Findings'
@@ -186,18 +186,18 @@ function Results({ data }: { data: PatternAnalysis }) {
 }
 
 interface Props {
-  source: ReturnType<typeof useJob<PatternJob>>
+  source: JobSource<PatternJob>
   holders: HolderScan | null
   trading: TradingJob | null
 }
 
 export function Findings({ source, holders, trading }: Props) {
-  const { job, error, busy, retrying, act } = source
+  const { job, error, busy, retrying, lost, act } = source
   const scans = [['holder', holders], ['trading', trading]] as const
   const waiting = scans.filter(([, scan]) => scan?.state !== 'finished').map(([name]) => name)
   // Reading alone would never start an analysis whose first start failed.
   const retry = (!job || job.state === 'not_started') && waiting.length === 0 ? 'start' : 'read'
-  const failure = error && <JobFailure error={error} retrying={retrying} onReconnect={() => act(retry)} />
+  const failure = error && <JobFailure error={error} retrying={retrying} onReconnect={() => act?.(retry)} />
   const running = scans.some(([, scan]) => scan?.state === 'running')
 
   if (!job || job.state === 'not_started') {
@@ -210,12 +210,13 @@ export function Findings({ source, holders, trading }: Props) {
         {failure}
         {job && !failure && (
           <div className="scan">
+            {lost && <p>{LOST_TEXT}</p>}
             <p>
               {waiting.length === 0
                 ? 'The scans have finished, so the analysis can start.'
                 : `SIFT looks for patterns once the ${waiting.join(' and ')} ${waiting.length > 1 ? 'scans have' : 'scan has'} finished. You can also analyse what has been read so far. Rules without enough data will say so.`}
             </p>
-            <button type="button" className={running ? 'secondary' : undefined} disabled={busy} onClick={() => act('start')}>
+            <button type="button" className={running ? 'secondary' : undefined} disabled={busy} onClick={() => act?.('start')}>
               {busy ? 'Starting…' : waiting.length > 0 ? 'Analyse now' : 'Start analysis'}
             </button>
           </div>
@@ -224,7 +225,7 @@ export function Findings({ source, holders, trading }: Props) {
     )
   }
 
-  const { state, progress, pauseReason, section } = job
+  const { state, progress, section } = job
   const inputs = section.data?.inputs
   const tradingData = trading && trading.state === 'finished' ? trading.section.data : null
   const older = inputs !== undefined && (tradingData?.orderBook.pages ?? 0) > inputs.orderBookPages
@@ -237,7 +238,7 @@ export function Findings({ source, holders, trading }: Props) {
       id="findings"
       title={TITLE}
       section={section}
-      statusLabel={state === 'running' ? 'Analysing' : undefined}
+      statusLabel={workLabel(state, 'Analysing')}
       lead={
         <>
           {failure}
@@ -245,9 +246,9 @@ export function Findings({ source, holders, trading }: Props) {
             <JobProgress
               label="Pattern analysis progress"
               percent={progress.phase === 'verifying' ? null : Math.floor((progress.accountsRead / progress.accountsFound) * 100)}
-              running={state === 'running'}
-              pauseReason={pauseReason}
+              job={job}
               busy={busy}
+              lost={lost}
               act={act}
             >
               {progress.phase === 'verifying'
@@ -255,7 +256,7 @@ export function Findings({ source, holders, trading }: Props) {
                 : `Reading the histories of key accounts: ${progress.accountsRead} of ${progress.accountsFound} done.`}
             </JobProgress>
           )}
-          {newer && (
+          {newer && act && (
             <div className="scan"><p>{older ? 'Older trades have been read since this analysis ran.' : 'A scan has finished since this analysis ran.'} Analyse again to include {older ? 'them' : 'it'}.</p></div>
           )}
         </>
@@ -264,10 +265,9 @@ export function Findings({ source, holders, trading }: Props) {
       {(data) => (
         <>
           <Results data={data} />
-          {state === 'finished' && (
-            <button type="button" className="secondary show-more" disabled={busy} onClick={() => act('restart')}>
-              Analyse again
-            </button>
+          {state === 'finished' && act && (
+            // New data is worth analysing at once.
+            <RestartButton label="Analyse again" busy={busy} restartAt={newer ? null : job.restartAt} onRestart={() => act('restart')} />
           )}
         </>
       )}

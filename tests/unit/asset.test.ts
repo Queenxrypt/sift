@@ -33,6 +33,7 @@ type Reply = () => Response | Promise<Response>
 function client(assets: Reply, account: Reply = () => json({ home_domain: 'circle.com' })) {
   return createHorizonClient({
     backoffMs: 1,
+    limitBackoffMs: 1,
     timeoutMs: 50,
     fetch: async (url) => (String(url).includes('/assets') ? assets() : account()),
   })

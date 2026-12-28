@@ -15,6 +15,7 @@ const COVERAGE: Record<CoverageStatus, string> = {
 function progress(job: HolderScan | TradingJob | PatternJob | null, waiting = 'Not started'): string {
   if (!job) return 'Loading'
   if (job.state === 'not_started') return waiting
+  if (job.state === 'queued') return 'Queued'
   if (job.state === 'running') return 'In progress'
   if (job.state === 'paused') return 'Paused, partial'
   return COVERAGE[job.section.coverage.status]
@@ -32,6 +33,7 @@ export function Summary({ report, holders, trading, patterns }: Props) {
   const held = holders && holders.state !== 'not_started' ? holders.section.data : null
   const traded = trading && trading.state !== 'not_started' ? trading.section.data : null
   const found = patterns && patterns.state !== 'not_started' ? patterns.section.data : null
+  const settled = holders?.state === 'finished' && holders.section.coverage.status === 'complete'
   const topTen = held?.concentration.find((row) => row.top === 10)?.shareOfSupply
   const parts: [string, string, string][] = [
     ['findings', 'Findings', progress(patterns, 'Waiting for scans')],
@@ -50,11 +52,11 @@ export function Summary({ report, holders, trading, patterns }: Props) {
           <dd>{report.supply.data?.total ? groupDigits(report.supply.data.total.split('.')[0]!) : 'n/a'}</dd>
         </div>
         <div>
-          <dt>{holders?.state === 'finished' ? 'Accounts with a balance' : 'Accounts with a balance, so far'}</dt>
+          <dt>{held && settled ? 'Accounts with a balance' : 'Accounts with a balance, so far'}</dt>
           <dd>{held ? count(held.positiveHolders) : 'n/a'}</dd>
         </div>
         <div>
-          <dt>{held && held.denominators.supply === null ? 'Held by top 10, supply incomplete' : holders?.state === 'finished' ? 'Held by top 10' : 'Held by top 10, so far'}</dt>
+          <dt>{held && held.denominators.supply === null ? 'Held by top 10, supply incomplete' : settled ? 'Held by top 10' : 'Held by top 10, so far'}</dt>
           <dd>{topTen ? `${topTen}%` : 'n/a'}</dd>
         </div>
         <div>

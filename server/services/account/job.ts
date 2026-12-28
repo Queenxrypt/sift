@@ -27,6 +27,8 @@ import { describeProfile } from './profile.ts'
 /** Pages of history read at first, and each time older activity is requested. */
 const FIRST_PAGES = 10
 const OLDER_PAGES = 20
+/** Asked for after a timeout, as some busy accounts have very large records. */
+const SMALLER_PAGE = 50
 /** A sponsored account has other operations just before the one creating it. */
 const CREATION_LOOKUP = 5
 
@@ -66,7 +68,9 @@ export function createAccountJob(options: AccountOptions) {
   const poolShares = new Map<string, string>()
   const verified = new Set<string>()
   const gaps: string[] = []
+  /** In pages of 200, so smaller pages use up part of one. */
   let pagesLeft = FIRST_PAGES
+  let pageSize = PAGE_SIZE
   let requests = 0
   let records = 0
   let retries = 0
@@ -74,7 +78,7 @@ export function createAccountJob(options: AccountOptions) {
   let latestLedger: number | null = null
 
   async function request<T>(path: string, params: Record<string, string> = {}) {
-    const response = await get<T>(path, params)
+    const response = await get<T>(path, params, { signal: runner.signal })
     requests++
     retries += response.retries
     updatedAt = response.retrievedAt
@@ -106,28 +110,30 @@ export function createAccountJob(options: AccountOptions) {
   async function readHistory(): Promise<StepResult> {
     const list = activity.next()
     if (!list) return { healthy: true, done: true }
+    // The size asked for, as a page shorter than this is the last one.
+    const size = pageSize
     const params: Record<string, string> = {
       order: 'desc',
-      limit: String(PAGE_SIZE),
+      limit: String(size),
       ...(cursors[list] ? { cursor: cursors[list] } : {}),
     }
     let healthy: boolean
     let length: number
     if (list === 'operations') {
       const result = await historyPage<HorizonOperation>(`/accounts/${account}/operations`, params)
-      activity.addOperations(result.items, result.items.length < PAGE_SIZE)
+      activity.addOperations(result.items, result.items.length < size)
       cursors.operations = result.items.at(-1)?.paging_token ?? cursors.operations
       ;({ healthy } = result)
       length = result.items.length
     } else {
       const result = await historyPage<HorizonEffect>(`/accounts/${account}/effects`, params)
-      activity.addEffects(result.items, result.items.length < PAGE_SIZE)
+      activity.addEffects(result.items, result.items.length < size)
       cursors.effects = result.items.at(-1)?.paging_token ?? cursors.effects
       ;({ healthy } = result)
       length = result.items.length
     }
     read[list] += length
-    pagesLeft--
+    pagesLeft -= size / PAGE_SIZE
     return { healthy, done: activity.reachedStart || pagesLeft <= 0 }
   }
 
@@ -193,7 +199,10 @@ export function createAccountJob(options: AccountOptions) {
         return { healthy, done: items.length < PAGE_SIZE }
       }
       case 'history':
-        return readHistory()
+        return readHistory().catch((error: unknown) => {
+          if (error instanceof HorizonError && error.kind === 'timeout') pageSize = SMALLER_PAGE
+          throw error
+        })
       case 'verify': {
         const { body, healthy } = await request<HorizonOperation>(`/operations/${task.operation}`, {
           join: 'transactions',
@@ -223,6 +232,7 @@ export function createAccountJob(options: AccountOptions) {
 
   const runner = createRunner<Task>({
     limiter,
+    owner: assetKey,
     idleMs,
     step,
     tolerate(task) {
@@ -241,6 +251,8 @@ export function createAccountJob(options: AccountOptions) {
 
   return {
     evidence: activity.evidence,
+    /** Roughly how much memory this holds, in bytes. */
+    size: () => 100_000 + activity.evidence().transfers.length * 500,
     start: () => runner.start(),
     pause: runner.pause,
     settled: runner.settled,

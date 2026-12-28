@@ -8,6 +8,7 @@ const TITLES: Record<ApiErrorCode, string> = {
   timeout: 'Horizon took too long to respond',
   network: 'Connection problem',
   upstream: 'Horizon could not answer',
+  busy: 'SIFT is busy',
   internal: 'Something went wrong',
 }
 

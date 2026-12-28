@@ -3,6 +3,9 @@ import type { Job } from './jobs.ts'
 /** Horizon's maximum page size for /accounts, verified against Mainnet. */
 export const PAGE_SIZE = 200
 
+/** Smaller pages, used where accounts are so large that 200 would be slow to read. */
+export const SMALLER_PAGES = [50, 20] as const
+
 /** Scans up to this many requests start on their own. Larger ones ask first. */
 export const AUTO_START_REQUESTS = 60
 

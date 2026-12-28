@@ -9,6 +9,13 @@ export interface JobView<J> {
   busy: boolean
   /** True when a failed check will be repeated without the user's help. */
   retrying: boolean
+  /** True when the server lost a job this page was showing, as after a restart. */
+  lost: boolean
+}
+
+/** A job and its controls. A saved report has no controls. */
+export interface JobSource<J> extends JobView<J> {
+  act: ((action: JobAction) => void) | null
 }
 
 export interface FollowOptions<J> {
@@ -33,13 +40,18 @@ export function followJob<J extends { state: string; pauseReason?: string | null
   let failures = 0
   /** True once this page has seen the job run, until it stops for good. */
   let following = false
+  /** True once the server has shown this page a job that had started. */
+  let seen = false
 
   async function go(action: JobAction) {
     clearTimeout(timer)
     current.abort()
     current = new AbortController()
     const { signal } = current
-    if (action !== 'read') update({ busy: true })
+    if (action !== 'read') {
+      if (action === 'start' || action === 'restart') seen = false
+      update({ busy: true, ...(!seen && { lost: false }) })
+    }
 
     const ask = async (next: JobAction): Promise<JobResult<J>> => {
       try {
@@ -52,11 +64,12 @@ export function followJob<J extends { state: string; pauseReason?: string | null
     let sent = action
     let result = await ask(action)
     if (signal.aborted) return
-    if (action === 'read' && result.ok) {
+    if (result.ok && result.job.state === 'not_started' && seen) update({ lost: true })
+    if (result.ok && (action === 'read' || result.job.state === 'not_started')) {
       const { state, pauseReason } = result.job
       // A sleeping computer or background tab stops asking, so the server pauses
       // the scan. The page is asking again, so it carries on where it stopped.
-      const unwatched = following && state === 'paused' && pauseReason === 'idle'
+      const unwatched = action === 'read' && following && state === 'paused' && pauseReason === 'idle'
       if (unwatched || (autoStart && state === 'not_started')) {
         update({ job: result.job, busy: true })
         sent = 'start'
@@ -74,7 +87,8 @@ export function followJob<J extends { state: string; pauseReason?: string | null
       return
     }
     failures = 0
-    following = result.job.state === 'running'
+    following = result.job.state === 'running' || result.job.state === 'queued'
+    seen = result.job.state !== 'not_started'
     update({ job: result.job, error: null, busy: false, retrying: false })
     if (following) timer = setTimeout(go, pollMs, 'read')
   }

@@ -36,6 +36,8 @@ const OPERATION_CHECKS_PER_PAIR = 100
 /** The most extra pages of order-book trades read per scan, over all pairs. */
 const OLDER_PAGES = 300
 const OLDER_ATTEMPTS = 3
+/** Older trades are not read past this, so that one asset cannot fill the memory. */
+const MAX_BYTES = 80_000_000
 /** Matched accounts whose operations are looked up to learn the trade type. */
 export const LISTED_MATCHES = 25
 const LISTED_UNREAD = 10
@@ -162,10 +164,11 @@ export interface TradingOptions {
   idleMs?: number
   now?: Date
   olderPages?: number
+  maxBytes?: number
 }
 
 export function createTradingJob(options: TradingOptions) {
-  const { get, limiter, asset, idleMs, now = new Date(), olderPages = OLDER_PAGES } = options
+  const { get, limiter, asset, idleMs, now = new Date(), olderPages = OLDER_PAGES, maxBytes = MAX_BYTES } = options
   const assetKey = `${asset.code}:${asset.issuer}`
   const recentFrom = thirtyDayStart(now)
   const startedAt = now.toISOString()
@@ -198,7 +201,7 @@ export function createTradingJob(options: TradingOptions) {
   const sampled = new Set<string>()
 
   async function request<T>(path: string, params: Record<string, string> = {}) {
-    const response = await get<T>(path, params)
+    const response = await get<T>(path, params, { signal: runner.signal })
     requests++
     retries += response.retries
     updatedAt = response.retrievedAt
@@ -542,6 +545,7 @@ export function createTradingJob(options: TradingOptions) {
 
   const runner = createRunner<Task>({
     limiter,
+    owner: assetKey,
     idleMs,
     step,
     tolerate(task, error) {
@@ -631,6 +635,13 @@ export function createTradingJob(options: TradingOptions) {
     }
   }
 
+  /** Roughly how much memory this holds, in bytes. Measured on USDY and a synthetic scan. */
+  function size() {
+    let total = 500_000 + participants.size * 250
+    for (const pair of pairs.values()) total += 5_000 + pair.rows.length * 250 + pair.dealings.size * 450
+    return total
+  }
+
   function analyse(): TradingAnalysis {
     const all = [...pairs.values()]
     const traded = busiest()
@@ -676,6 +687,7 @@ export function createTradingJob(options: TradingOptions) {
         pages: olderRead,
         pagesPerRequest: olderPages,
         unread: unread.slice(0, LISTED_UNREAD).map((pair) => ({ code: codeOf(pair.key), from: pair.book.from })),
+        full: unread.length > 0 && size() >= maxBytes,
         failed: unread.filter((pair) => pair.book.failures >= OLDER_ATTEMPTS).length,
       },
       pairs: traded.slice(0, LISTED_PAIRS).map(describe),
@@ -743,7 +755,7 @@ export function createTradingJob(options: TradingOptions) {
     }),
     /** Continues every unfinished order-book history, with a new page budget. */
     readOlder() {
-      if (runner.state !== 'finished' || unreadBooks().length === 0) return
+      if (runner.state !== 'finished' || unreadBooks().length === 0 || size() >= maxBytes) return
       olderLeft = olderPages
       for (const pair of unreadBooks()) pair.book.failures = 0
       queueOlder()
@@ -760,6 +772,7 @@ export function createTradingJob(options: TradingOptions) {
         ]),
       ]
     },
+    size,
     start: () => runner.start(),
     pause: runner.pause,
     settled: runner.settled,
@@ -804,6 +817,7 @@ export function createTradingJob(options: TradingOptions) {
           pairsFound: data.pairsFound,
           pairsRead: data.pairsRead,
           requests,
+          requestsLeft: runner.remaining(() => true),
           olderPages: olderRead,
         },
         section: {

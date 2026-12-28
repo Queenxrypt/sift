@@ -10,7 +10,7 @@ export function useJob<J extends { state: string }>(
   autoStart: boolean,
   account?: string,
 ) {
-  const [view, setView] = useState<JobView<J>>({ job: null, error: null, busy: false, retrying: false })
+  const [view, setView] = useState<JobView<J>>({ job: null, error: null, busy: false, retrying: false, lost: false })
   const perform = useRef<(action: JobAction) => void>(() => {})
   const { code, issuer } = asset
 

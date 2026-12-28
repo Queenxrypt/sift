@@ -3,6 +3,8 @@ import { HorizonError, type HorizonErrorKind } from '../horizon/client.ts'
 import type { Limiter } from '../horizon/limiter.ts'
 
 const TASK_ATTEMPTS = 3
+/** Each attempt at a request that times out already lasts up to 45 seconds. */
+const TIMEOUT_ATTEMPTS = 2
 const FAILURES_BEFORE_PAUSE = 6
 
 export interface StepResult {
@@ -13,6 +15,8 @@ export interface StepResult {
 
 export interface RunnerOptions<T> {
   limiter: Limiter
+  /** The investigation this belongs to. Investigations take turns at the limiter. */
+  owner?: string
   /** Makes one request for a task. Must be safe to repeat after a failure. */
   step: (task: T) => Promise<StepResult>
   /** Returns true to drop a failed task and carry on without it. */
@@ -23,9 +27,12 @@ export interface RunnerOptions<T> {
   idleMs?: number
 }
 
+/** Browsers can slow a hidden tab to one check a minute, so this allows two. */
+export const IDLE_MS = 150_000
+
 /** Runs resumable tasks with bounded concurrency, retries, pause and resume. */
 export function createRunner<T>(options: RunnerOptions<T>) {
-  const { limiter, step, tolerate, onDrained, idleMs = 5 * 60_000 } = options
+  const { limiter, owner, step, tolerate, onDrained, idleMs = IDLE_MS } = options
   let state: 'running' | 'paused' | 'finished' = 'paused'
   let pauseReason: PauseReason | null = null
   let queue: T[] = []
@@ -40,11 +47,23 @@ export function createRunner<T>(options: RunnerOptions<T>) {
   let workers = 0
   let onIdle = () => {}
   let running: Promise<void> | null = null
+  /** Aborted by a pause, so that requests and waits stop at once. */
+  let controller = new AbortController()
+  let idleTimer: ReturnType<typeof setInterval> | undefined
 
   function pause(reason: PauseReason) {
     if (state !== 'running') return
     state = 'paused'
     pauseReason = reason
+    controller.abort()
+  }
+
+  /** Stops the job, not the server, after an error that nothing else handled. */
+  function crash(cause: unknown) {
+    console.error(cause)
+    lastError = 'SIFT could not process what it had read.'
+    lastErrorKind = 'upstream'
+    pause('errors')
   }
 
   function fail(task: T, cause: unknown): boolean {
@@ -63,24 +82,28 @@ export function createRunner<T>(options: RunnerOptions<T>) {
     lastErrorKind = error.kind
     const count = (failures.get(task) ?? 0) + 1
     failures.set(task, count)
-    if (count < TASK_ATTEMPTS) queue.push(task)
+    if (count < (error.kind === 'timeout' ? TIMEOUT_ATTEMPTS : TASK_ATTEMPTS)) queue.push(task)
     else failed.push(task)
     if (++consecutiveFailures >= FAILURES_BEFORE_PAUSE) pause('errors')
     return false
   }
 
-  async function worker() {
+  async function worker(signal: AbortSignal) {
     while (state === 'running') {
-      if (Date.now() - lastSeen > idleMs) return pause('idle')
       const task = queue.shift()
       if (!task) return
-      await limiter.acquire()
-      let healthy = true
+      try {
+        await limiter.acquire(owner, signal)
+      } catch {
+        queue.unshift(task)
+        return
+      }
+      let healthy: boolean | null = null
       try {
         // A pause may have arrived while this waited for its turn.
-        if (state !== 'running') {
-          queue.push(task)
-          continue
+        if (signal.aborted) {
+          queue.unshift(task)
+          return
         }
         const result = await step(task)
         healthy = result.healthy
@@ -89,7 +112,10 @@ export function createRunner<T>(options: RunnerOptions<T>) {
         if (result.done) unfinished.delete(task)
         else queue.push(task)
       } catch (error) {
-        healthy = fail(task, error)
+        // A cancelled task did not fail. It goes back unchanged, and is never
+        // offered to `tolerate`, which would drop it.
+        if (signal.aborted) queue.unshift(task)
+        else healthy = fail(task, error)
       } finally {
         limiter.release(healthy)
       }
@@ -97,11 +123,14 @@ export function createRunner<T>(options: RunnerOptions<T>) {
   }
 
   function staff() {
+    const { signal } = controller
     while (state === 'running' && workers < limiter.max && workers < unfinished.size) {
       workers++
-      worker().finally(() => {
-        if (--workers === 0) onIdle()
-      })
+      worker(signal)
+        .catch(crash)
+        .finally(() => {
+          if (--workers === 0) onIdle()
+        })
     }
   }
 
@@ -115,7 +144,13 @@ export function createRunner<T>(options: RunnerOptions<T>) {
         if (failed.length > 0) return pause('errors')
       }
       if (unfinished.size === 0) {
-        await onDrained?.()
+        try {
+          await onDrained?.()
+        } catch (error) {
+          // Cancelled by a pause. Resuming runs this last step again.
+          if (state !== 'running') return
+          throw error
+        }
         // A pause during the last step leaves nothing to resume, so finish.
         if (unfinished.size === 0) {
           state = 'finished'
@@ -123,6 +158,15 @@ export function createRunner<T>(options: RunnerOptions<T>) {
         }
       }
     }
+  }
+
+  function watchForIdle() {
+    if (!Number.isFinite(idleMs)) return
+    // A timer, so that a scan waiting for its turn or a rate limit also pauses.
+    idleTimer = setInterval(() => {
+      if (Date.now() - lastSeen > idleMs) pause('idle')
+    }, Math.min(Math.ceil(idleMs / 4), 5000))
+    idleTimer.unref()
   }
 
   return {
@@ -141,14 +185,24 @@ export function createRunner<T>(options: RunnerOptions<T>) {
       running = (async () => {
         // Let requests from before the pause settle, so no page is read twice.
         await previous
-        queue = [...queue, ...failed]
+        if (state !== 'running') return
+        controller = new AbortController()
+        // Includes any task that an unexpected error left out of the queue.
+        queue = [...new Set([...queue, ...failed, ...unfinished])]
         failed = []
         failures.clear()
         consecutiveFailures = 0
         lastError = null
         lastErrorKind = null
-        onRun?.()
-        await run()
+        watchForIdle()
+        try {
+          onRun?.()
+          await run()
+        } catch (error) {
+          crash(error)
+        } finally {
+          clearInterval(idleTimer)
+        }
       })()
     },
     pause: () => pause('user'),
@@ -159,6 +213,10 @@ export function createRunner<T>(options: RunnerOptions<T>) {
     /** Resolves when the current run stops, for whatever reason. */
     settled: async () => {
       await running
+    },
+    /** Aborts when the job pauses. Pass it to every request. */
+    get signal() {
+      return controller.signal
     },
     remaining: (matches: (task: T) => boolean) => {
       let count = 0

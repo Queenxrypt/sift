@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings",
     "test": "node --test \"tests/unit/*.test.ts\"",
+    "capture:example": "node scripts/capture-example.ts",
     "test:mainnet": "node --test \"tests/mainnet/*.test.ts\""
   },
   "dependencies": {

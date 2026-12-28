@@ -40,6 +40,19 @@ export const recentStart = (input: PatternInput) =>
 export const coversRecent = (entry: AccountEvidence, start: string) =>
   entry.activity.reachedStart || (entry.activity.from !== null && entry.activity.from <= start)
 
+/**
+ * False when the movements read cannot explain the account's current balance, so
+ * some are missing. Null when that cannot be checked, as for the issuer.
+ */
+export function addsUp({ investigation, activity }: AccountEvidence): boolean | null {
+  const opening = investigation.activity.impliedOpeningBalance
+  if (opening === null) return null
+  const before = parseAmount(opening)
+  if (before < 0n) return false
+  // An account read from its creation started with none.
+  return !(activity.reachedStart && investigation.creation) || before === 0n
+}
+
 export const operationEvidence = (operation: string, label: string): Evidence => ({
   kind: 'operation',
   label,

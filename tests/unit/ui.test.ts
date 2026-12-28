@@ -21,7 +21,7 @@ before(async () => {
 after(() => vite.close())
 
 async function component(name: string) {
-  const module = await vite.ssrLoadModule(name === 'App' ? '/src/App.tsx' : `/src/components/${name === 'JobFailure' ? 'JobStatus' : name}.tsx`)
+  const module = await vite.ssrLoadModule(name === 'App' ? '/src/App.tsx' : `/src/components/${['JobFailure', 'JobProgress', 'RestartButton'].includes(name) ? 'JobStatus' : name === 'ExampleOffer' ? 'Example' : name}.tsx`)
   return module[name] as ComponentType<Record<string, unknown>>
 }
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
@@ -157,4 +157,47 @@ test('older order-book history shows its coverage and offers to read more', asyn
   assert.match(part.html, /<button[^>]*>Read older trades<\/button>/)
   assert.match(part.words, /up to 300 more pages/)
   assert.doesNotMatch((await show({ unread: [{ code: 'XLM', from: null }] }, false)).html, /<button/)
+})
+
+test('a scan that is not moving says why, and when it will continue', async () => {
+  const show = (job: object, extra = {}) => render('JobProgress', { label: 'Scan', percent: 5, busy: false, act() {}, children: '5 read.', job: { pauseReason: null, ...job }, ...extra })
+  const waiting = (reason: string, seconds: number | null = null) => show({ state: 'running', waiting: { reason, seconds } })
+  assert.match(await waiting('rate_limited', 42), /Horizon is limiting requests. SIFT will continue by itself in 42 seconds/)
+  assert.match(await waiting('budget', 1500), /share of Horizon requests for this hour.*about 25 minutes/)
+  assert.match(await waiting('retrying'), /trying it again/)
+  assert.match(await waiting('slow'), /longer than usual/)
+  assert.doesNotMatch(await show({ state: 'running', waiting: null }), /continue by itself|longer than usual/)
+  // A wait that belongs to other scans is not shown on one that is paused.
+  assert.doesNotMatch(await show({ state: 'paused', pauseReason: 'user', waiting: { reason: 'slow', seconds: null } }), /longer than usual/)
+  const queued = await show({ state: 'queued', ahead: 2 })
+  assert.match(queued, /Queued.*start by itself.*after 2 others.*Leave queue/)
+  assert.match(await show({ state: 'running' }, { lost: true }), /no longer has the earlier progress.*restarts.*read again from the start/)
+})
+
+test('a shared result says when it can be repeated', async () => {
+  const again = (restartAt: string | null) => async () => renderToStaticMarkup(createElement(await component('RestartButton'), { label: 'Scan again', busy: false, restartAt, onRestart() {} }))
+  const early = await again('2999-01-01T14:32:00.000Z')()
+  assert.match(early, /<button[^>]*disabled=""[^>]*>Scan again/)
+  assert.match(early, /from 14:32 UTC/)
+  assert.doesNotMatch(await again('2020-01-01T00:00:00.000Z')(), /disabled|UTC/)
+})
+
+test('large scans state their requests and least time before they start', async () => {
+  const source = { job: { state: 'not_started' }, error: null, busy: false, retrying: false, lost: false, act() {} }
+  const holders = (expected: number) => render('Holders', { scan: { ...source, expected, requests: Math.ceil(expected / 200) } })
+  assert.match(await holders(2_651_673), /13,259 Horizon requests and at least 4 hours, because Horizon allows 3,600 requests an hour/)
+  assert.match(await holders(192_135), /961 Horizon requests and a few minutes/)
+  const trading = (pools: number) => render('Trading', { asset: { code: 'TEST', issuer: 'G' }, scan: { ...source, pools } })
+  assert.match(await trading(1_500), /at least 1,600 Horizon requests, often several times that, and a few minutes/)
+  assert.match(await render('Trading', { asset: { code: 'TEST', issuer: 'G' }, scan: { ...source, lost: true, pools: 1_500 } }), /no longer has the earlier progress/)
+})
+
+test('the landing page puts a live investigation first and the example second', async () => {
+  Object.assign(globalThis, { location: { search: '' } })
+  const html = renderToStaticMarkup(createElement(await component('App')))
+  assert.ok(html.indexOf('Investigate</button>') < html.indexOf('See an example investigation of CLPX'))
+  assert.equal(html.match(/<button/g)!.length, 1)
+  assert.match(text(html), /A finished report, saved on \d+ \w+ 2026/)
+  Object.assign(globalThis, { location: { search: '?asset=USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN' } })
+  assert.doesNotMatch(await render('App'), /example investigation/)
 })

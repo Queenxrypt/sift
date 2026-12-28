@@ -1,11 +1,8 @@
-import type { AssetId } from '../../shared/assetId.ts'
 import type { PatternJob } from '../../shared/patterns.ts'
 import { plural } from '../format.ts'
-import { useJob } from '../useJob.ts'
 
 /** Findings from the asset report that name this account. */
-export function AccountFindings({ asset, account }: { asset: AssetId; account: string }) {
-  const { job } = useJob<PatternJob>('/api/patterns', asset, false)
+export function AccountFindings({ patterns: job, account }: { patterns: PatternJob | null; account: string }) {
   const findings = job && job.state !== 'not_started' ? (job.section.data?.findings ?? []) : []
   const named = findings.flatMap((finding) => {
     const items = finding.items.filter((item) => item.accounts.includes(account))

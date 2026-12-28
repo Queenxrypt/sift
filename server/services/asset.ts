@@ -1,6 +1,6 @@
 import type { AssetId } from '../../shared/assetId.ts'
 import type { ApiError, AssetReport, Coverage, IssuerInfo, Section } from '../../shared/report.ts'
-import { HorizonError, type HorizonGet, type HorizonResponse } from '../horizon/client.ts'
+import { HorizonError, type HorizonGet, type HorizonResponse, LOOKUP, type RequestOptions } from '../horizon/client.ts'
 import type { HorizonAccount, HorizonAsset } from '../horizon/types.ts'
 import { analyseSupply } from './supply.ts'
 
@@ -85,7 +85,7 @@ function badAssetField(record: Record<string, unknown>): string | null {
 async function getIssuer(get: HorizonGet, issuer: string): Promise<Section<IssuerInfo>> {
   const scope = `Issuer account ${issuer}`
   try {
-    const response = await get<HorizonAccount>(`/accounts/${issuer}`)
+    const response = await get<HorizonAccount>(`/accounts/${issuer}`, {}, LOOKUP)
     const { body } = response
     const usable =
       isObject(body) &&
@@ -135,11 +135,9 @@ async function getIssuer(get: HorizonGet, issuer: string): Promise<Section<Issue
 }
 
 /** Reads one asset. Throws a LookupError when Horizon does not list it. */
-export async function getAssetRecord(get: HorizonGet, asset: AssetId) {
-  const response = await get<unknown>('/assets', {
-    asset_code: asset.code,
-    asset_issuer: asset.issuer,
-  })
+export async function getAssetRecord(get: HorizonGet, asset: AssetId, options: RequestOptions = LOOKUP) {
+  const query = { asset_code: asset.code, asset_issuer: asset.issuer }
+  const response = await get<unknown>('/assets', query, options)
   // Match exactly rather than trusting the filter: codes are case-sensitive.
   const embedded = isObject(response.body) ? response.body._embedded : null
   const records = isObject(embedded) ? embedded.records : null

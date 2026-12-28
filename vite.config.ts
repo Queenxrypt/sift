@@ -7,7 +7,7 @@ function siftApi(): Plugin {
   return {
     name: 'sift-api',
     configureServer(server) {
-      const handleApi = createApi()
+      const handleApi = createApi(undefined, { log: (line) => server.config.logger.info(line, { timestamp: true }) })
       server.middlewares.use((req, res, next) => {
         handleApi(req, res).then((handled) => {
           if (!handled) next()

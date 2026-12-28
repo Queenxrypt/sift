@@ -34,6 +34,28 @@ npm start
 
 This serves http://127.0.0.1:3000. Set `PORT` or `HOST` to change it.
 
+## The example report
+
+The landing page links to a finished CLPX investigation, also at `?example`. It is a real one:
+`npm run capture:example` runs SIFT's own API against Mainnet and saves the replies unchanged in
+`src/example/`. The report states when it was captured. Opening it reads those files only, so it
+makes no Horizon request and works while scans are busy.
+
+## Host it
+
+SIFT needs one always-running Node.js process, with about 1 GB of memory. Scans live in that
+process, so do not run several copies, and do not use a host that stops the server between requests.
+
+- Build with `npm ci && npm run build`, and start with `npm start`.
+- Set `HOST=0.0.0.0` if the host's proxy connects from outside the machine. Most set `PORT` themselves.
+- Use `/api/health` as the health check. It also reports running scans and Horizon use, and never
+  calls Horizon.
+- On `SIGTERM` the server cancels its requests and exits. Scans in progress are lost. An open page
+  notices, says so, and starts small scans again.
+- Logs go to standard output: each scan, each failed or slow Horizon request, and a summary each minute.
+- One visitor can start 120 lookups and scans in 10 minutes. The address comes from the last entry of
+  `X-Forwarded-For`, and only when the connection itself comes from a private address.
+
 ## Checks
 
 | Command | Purpose |
@@ -41,7 +63,8 @@ This serves http://127.0.0.1:3000. Set `PORT` or `HOST` to change it.
 | `npm run typecheck` | TypeScript |
 | `npm run lint` | oxlint |
 | `npm test` | Unit tests, no network |
-| `npm run test:mainnet` | Live tests against Mainnet Horizon |
+| `npm run test:mainnet` | Live tests against Mainnet Horizon, about 4,000 requests |
+| `npm run capture:example` | Reads CLPX again for the example report |
 
 ## What works now
 
@@ -63,6 +86,23 @@ This serves http://127.0.0.1:3000. Set `PORT` or `HOST` to change it.
 
 Supply figures are Horizon's own aggregates. The total is not a circulating supply figure.
 
+## Limits on Horizon requests
+
+Horizon documents a limit of 3,600 requests an hour for one IP address, so one budget covers the whole
+server.
+
+- Every request counts, including retries. At most 20 are sent in a second, and 3,600 in any hour.
+- 360 of those are kept for asset lookups, which also go ahead of scans.
+- Investigations take turns, so a large one does not hold up a small one.
+- At most 6 scans run at once, 2 of them large. The rest are queued and start by themselves.
+- When Horizon asks SIFT to wait, every request waits. If it does not say for how long, SIFT waits 30
+  seconds, then 60, then 120. The page says what it is waiting for.
+- One request may take 45 seconds over all its attempts. Pausing cancels requests at once.
+- Everyone who opens an asset shares its scans. A finished scan can be repeated after 10 minutes.
+- Finished scans are kept up to about 200 MB or 20 of each kind. The ones read longest ago go first.
+
+The count starts again when the server restarts, and it cannot see other programs on the same address.
+
 ## How holder scans work
 
 Horizon's `/accounts?asset=` returns up to 200 accounts per page, ordered by account key. It cannot
@@ -75,7 +115,8 @@ sort by balance, so finding the largest holders means reading every trustline.
 - Scans of up to 60 requests (12,000 trustlines) start on their own. Larger ones show an estimate
   and wait for you to start them. There is no upper limit.
 - Scans can be paused and resumed. Progress survives a page reload but not a server restart. A scan
-  pauses after five minutes if no page is watching it.
+  pauses after two and a half minutes if no page is watching it.
+- Pages shrink to 50 or 20 accounts where accounts are very large, as big replies block the server.
 - Before a scan finishes, results are marked partial. A rank is shown as settled only when the
   balance still to be read is smaller than that holding.
 
@@ -191,16 +232,19 @@ shared/            Types and logic used by both sides
   decimal.ts       Exact decimal arithmetic
   report.ts        Report, section and coverage types
 server/
-  horizon/         Horizon client: timeouts, retries, error types
-  jobs/            Resumable background jobs: retries, pause and resume
+  horizon/         Horizon client: request budget, timeouts, retries, error types
+  jobs/            Resumable background jobs: retries, pause, queue and memory limits
   services/        One module per investigation area
     holders/       Holder scan: key ranges, running totals, analysis
     trading/       Pair discovery, trade classification, totals
     account/       Account profile, joined history, activity analysis
     patterns/      Finding rules, one file for each area, and the job that runs them
   api.ts           /api routes, used in development and production
-  index.ts         Production server
+  app.ts           Built files and security headers
+  index.ts         Production server: start-up and shutdown
 src/               React interface
+  example/         The saved CLPX investigation
+scripts/           Captures the example
 tests/unit/        Deterministic tests with recorded responses
 tests/mainnet/     Live tests
 ```

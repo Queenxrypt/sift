@@ -62,6 +62,8 @@ interface AccountSpec {
   reachedStart?: boolean
   changes?: ActivityEvidence['assetChanges']
   creator?: string
+  /** Balance left unexplained by the movements read. Null when not checked. */
+  opening?: string | null
 }
 function accountOf(account: string, spec: AccountSpec = {}): AccountEvidence {
   const transfers = (spec.rows ?? []).toSorted((a, b) => (a.at < b.at ? 1 : -1))
@@ -72,6 +74,7 @@ function accountOf(account: string, spec: AccountSpec = {}): AccountEvidence {
       account,
       historyStart: '2025-11-18',
       profile: { assetBalance: { balance: (spec.balance ?? 0).toFixed(7) } },
+      activity: { impliedOpeningBalance: spec.opening ?? null },
       creation: spec.creator ? { creator: spec.creator, evidenceUrl: 'x/operations/77' } : null,
     } as unknown as AccountEvidence['investigation'],
     activity: {
@@ -483,7 +486,7 @@ function jobWith(options: { failAccount?: boolean; failVerify?: boolean; limited
     else body = { account_id: path.split('/')[2], balances: [{ balance: '600', ...TEST, is_authorized: true }], signers: [], thresholds: { low_threshold: 0, med_threshold: 0, high_threshold: 0 } }
     return { body: body as never, url: path, retries: 0, retrievedAt: NOW.toISOString(), latestLedger: 61_000_000 }
   }
-  const holders = { state: 'finished', pauseReason: null, progress: {}, section: { data: holdersOf([[HOLDER, 600]])!.data, coverage: { retrievedAt: NOW.toISOString() }, notes: [] } } as unknown as HolderScan
+  const holders = { state: 'finished', pauseReason: null, progress: {}, section: { data: holdersOf([[HOLDER, 600]])!.data, coverage: { status: 'complete', retrievedAt: NOW.toISOString() }, notes: [] } } as unknown as HolderScan
   const job = createPatternJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, supply: supplyWith(1000), holders, trading: null, now: NOW, idleMs: options.idleMs })
   return { job, requested, options }
 }
@@ -546,4 +549,80 @@ test('discloses accounts and evidence that could not be read', async () => {
   assert.deepEqual(section.data!.verification, { cited: 1, verified: 0, failed: 1 })
   assert.equal(section.data!.findings.find((one) => one.id === 'large-transfers')!.items[0]!.evidence[0]!.check, null)
   assert.equal(formatAmount(units(1)), '1.0000000')
+})
+
+test('a partial holder scan never settles how the largest holders changed', () => {
+  const quiet = { accounts: [accountOf('GA', { balance: 600 })] }
+  const partial = holdersOf([['GA', 600]], { complete: false })
+  assert.equal(outcome('holder-shift', { ...quiet, holders: holdersOf([['GA', 600]]) }).check.outcome, 'none')
+  const nothing = outcome('holder-shift', { ...quiet, holders: partial }).check
+  assert.equal(nothing.outcome, 'not_checked')
+  assert.match(nothing.detail, /holder scan did not finish/)
+
+  const moved = { accounts: [accountOf('GA', { balance: 600, rows: [move('in', 'GB', 100, at('2026-12-20'))] })] }
+  const { finding } = outcome('holder-shift', { ...moved, holders: partial })
+  assert.match(finding!.observed, /1 of the ten largest accounts read so far/)
+  assert.match(finding!.limitations.join(' '), /holder scan did not finish/)
+  assert.match(outcome('holder-shift', { ...moved, holders: holdersOf([['GA', 600]]) }).finding!.observed, /today’s ten largest accounts/)
+})
+
+test('ranks that unread accounts cannot change count as settled', () => {
+  const ten = Array.from({ length: 10 }, (_, i): [string, number] => [`G${i}`, 90 - i])
+  const accounts = ten.map(([name, balance]) => accountOf(name, { balance }))
+  assert.equal(outcome('holder-shift', { accounts, holders: holdersOf(ten, { complete: false }) }).check.outcome, 'none')
+})
+
+test('holders who trade: strength, reason and limits agree', () => {
+  const trades = [trade('GA', 'GB', 10)]
+  const run = (complete: boolean, tradesComplete: boolean) =>
+    outcome('holders-who-trade', { holders: holdersOf([['GA', 600]], { complete }), trading: { pairs: [pairOf(trades, { tradesComplete })], complete: true } }).finding!
+  const full = run(true, true)
+  assert.equal(full.strength, 'strong')
+  assert.match(full.strengthReason, /Every trustline, and every trade/)
+  const sample = run(true, false)
+  assert.deepEqual([sample.strength, /up to 1,000/.test(sample.strengthReason)], ['limited', true])
+  const partial = run(false, true)
+  assert.equal(partial.strength, 'limited')
+  assert.match(partial.limitations.join(' '), /holder scan did not finish/)
+})
+
+test('movements that do not add up to the balance weaken what they show', () => {
+  const rows = [move('in', 'GB', 80, at('2026-12-20'))]
+  const change = (opening: string | null, extra = {}) => outcome('balance-changes', { accounts: [accountOf('GA', { rows, balance: 100, opening, ...extra })] })
+  assert.equal(change('20.0000000').finding!.strength, 'strong')
+  assert.equal(change(null).finding!.strength, 'strong')
+  // More was received than the account can explain, or a new account began with some.
+  for (const finding of [change('-5.0000000').finding!, change('20.0000000', { creator: 'GC' }).finding!]) {
+    assert.equal(finding.strength, 'limited')
+    assert.match(finding.strengthReason, /do not add up/)
+  }
+  const still = outcome('balance-changes', { accounts: [accountOf('GA', { balance: 100, opening: '-5.0000000' })] }).check
+  assert.deepEqual([still.outcome, /do not add up/.test(still.detail)], ['not_checked', true])
+
+  const shift = (opening: string) => outcome('holder-shift', { holders: holdersOf([['GA', 100]]), accounts: [accountOf('GA', { rows, balance: 100, opening })] })
+  assert.doesNotMatch(shift('20.0000000').finding!.limitations.join(' '), /do not add up/)
+  assert.match(shift('-5.0000000').finding!.limitations.join(' '), /do not add up/)
+})
+
+test('pausing the analysis pauses the histories inside it, and nothing is read twice', async () => {
+  const straight = jobWith()
+  straight.job.start()
+  await straight.job.settled()
+  const expected = straight.job.snapshot().section.data!
+
+  const { job, requested } = jobWith({ slowMs: 15 })
+  let pauses = 0
+  while (job.state !== 'finished') {
+    job.start()
+    if (pauses++ < 6) setTimeout(job.pause, 5 + pauses * 7)
+    const from = Date.now()
+    await job.settled()
+    if (job.state === 'paused') assert.ok(Date.now() - from < 1000)
+  }
+  const { section } = job.snapshot()
+  assert.deepEqual(section.data!.findings, expected.findings)
+  assert.deepEqual(section.coverage.errors, [])
+  assert.ok(section.data!.accounts.every((one) => one.read))
+  // Each inner history kept its place, so finished pages were not asked for again.
+  assert.ok(requested.length <= straight.requested.length + 6 * 12, `${requested.length} against ${straight.requested.length}`)
 })

@@ -3,7 +3,7 @@ import type { HolderScan } from '../../../shared/holders.ts'
 import type { StartedJob } from '../../../shared/jobs.ts'
 import type { Evidence, InputState, PatternAnalysis, PatternProgress } from '../../../shared/patterns.ts'
 import type { Coverage, Supply } from '../../../shared/report.ts'
-import { HORIZON_URL, HorizonError, type HorizonGet } from '../../horizon/client.ts'
+import { CancelledError, HORIZON_URL, HorizonError, type HorizonGet } from '../../horizon/client.ts'
 import { createLimiter, type Limiter } from '../../horizon/limiter.ts'
 import type { HorizonOperation } from '../../horizon/types.ts'
 import { createRunner, type StepResult } from '../../jobs/runner.ts'
@@ -65,6 +65,8 @@ export function createPatternJob(options: PatternOptions) {
   for (const account of trading?.leaders(TOP_BY_TRADES, TOP_BY_VOLUME) ?? []) addRole(account, 'Active trader')
 
   const accounts = new Map<string, AccountEvidence>()
+  /** Histories being read. Kept over a pause, so that nothing is read twice. */
+  const reading = new Map<string, ReturnType<typeof createAccountJob>>()
   const failed = new Set<string>()
   const lookups = new Map<string, NonNullable<Evidence['check']>>()
   const unverified = new Set<string>()
@@ -91,7 +93,7 @@ export function createPatternJob(options: PatternOptions) {
     supply,
     holders:
       holderData && holders.state !== 'not_started'
-        ? { data: holderData, complete: holders.state === 'finished', readAt: holders.section.coverage.retrievedAt }
+        ? { data: holderData, complete: holders.state === 'finished' && holders.section.coverage.status === 'complete', readAt: holders.section.coverage.retrievedAt }
         : null,
     trading: pairs && { pairs, complete: inputs.trading === 'complete' },
     orderBook,
@@ -103,17 +105,27 @@ export function createPatternJob(options: PatternOptions) {
   async function readAccount(account: string): Promise<StepResult> {
     // Nobody asks this inner job for progress, so its own idle pause would cut a
     // long history short. It is limited by pages, and this job pauses when unwatched.
-    const job = createAccountJob({ get, limiter, asset, account, idleMs: Infinity, verifyLargest: false })
+    const { signal } = runner
+    const job = reading.get(account) ?? createAccountJob({ get, limiter, asset, account, idleMs: Infinity, verifyLargest: false })
+    reading.set(account, job)
+    const settled = async () => {
+      signal.addEventListener('abort', job.pause, { once: true })
+      if (signal.aborted) job.pause()
+      await job.settled()
+      signal.removeEventListener('abort', job.pause)
+      if (signal.aborted && job.state !== 'finished') throw new CancelledError()
+    }
     job.start()
-    await job.settled()
+    await settled()
     const isHolder = roles.get(account)!.some((role) => role.startsWith('Holder'))
     const start = recentStart({ now } as PatternInput)
     const recent = () => coversRecent({ activity: job.evidence() } as AccountEvidence, start)
     if (job.state === 'finished' && isHolder && !recent()) {
       // Changes over 30 days need this much history, and holders matter most.
       job.readOlder()
-      await job.settled()
+      await settled()
     }
+    reading.delete(account)
     const { section } = job.snapshot()
     track(section.coverage)
     // History already read stays useful if reading further back failed.
@@ -127,10 +139,11 @@ export function createPatternJob(options: PatternOptions) {
   }
 
   async function verify(operation: string): Promise<StepResult> {
-    await limiter.acquire()
-    let healthy = false
+    const { signal } = runner
+    await limiter.acquire(`${asset.code}:${asset.issuer}`, signal)
+    let healthy: boolean | null = false
     try {
-      const response = await get<HorizonOperation>(`/operations/${operation}`)
+      const response = await get<HorizonOperation>(`/operations/${operation}`, {}, { signal })
       healthy = response.retries === 0
       track({ pages: 1, records: 1, retries: response.retries, retrievedAt: response.retrievedAt, latestLedger: response.latestLedger })
       lookups.set(operation, {
@@ -138,6 +151,9 @@ export function createPatternJob(options: PatternOptions) {
         successful: response.body.transaction_successful,
         at: response.body.created_at,
       })
+    } catch (error) {
+      if (signal.aborted) healthy = null
+      throw error
     } finally {
       limiter.release(healthy)
     }
@@ -175,6 +191,8 @@ export function createPatternJob(options: PatternOptions) {
   runner.add([...roles.keys()].map((account) => ({ kind: 'account', account })))
 
   return {
+    /** Roughly how much memory this holds, in bytes. */
+    size: () => [...accounts.values()].reduce((sum, { activity }) => sum + activity.transfers.length * 500, 500_000),
     start: () => runner.start(),
     pause: runner.pause,
     settled: runner.settled,

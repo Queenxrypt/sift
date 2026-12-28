@@ -84,6 +84,7 @@ export type ApiErrorCode =
   | 'timeout'
   | 'network'
   | 'upstream'
+  | 'busy'
   | 'internal'
 
 export interface ApiError {

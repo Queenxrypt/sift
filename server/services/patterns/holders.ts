@@ -1,7 +1,7 @@
 import { formatAmount, groupDigits, parseAmount } from '../../../shared/decimal.ts'
 import type { FindingItem } from '../../../shared/patterns.ts'
 import { HORIZON_URL } from '../../horizon/client.ts'
-import { accountEvidence, coversRecent, day, type PatternInput, RECENT_DAYS, recentStart, supplyOf } from './input.ts'
+import { accountEvidence, addsUp, coversRecent, day, type PatternInput, RECENT_DAYS, recentStart, supplyOf } from './input.ts'
 import { found, knownShare, none, notChecked, type Rule, share, shareAtLeast, signed } from './rule.ts'
 
 const TOP = 10
@@ -9,7 +9,7 @@ const MAJORITY = 50n
 const LARGE_SHARE = 10n
 const SHIFT_POINTS = 5n
 
-const partialHolders = 'The holder scan did not finish, so accounts not yet read are missing.'
+export const partialHolders = 'The holder scan did not finish, or could not read every record, so some accounts are missing.'
 const accountsNotOwners =
   'These are accounts, not owners. An exchange or custodian account can hold funds for many people.'
 const scanPeriod = (input: PatternInput) => `Current balances, as read by ${day(input.holders!.readAt)}.`
@@ -161,20 +161,30 @@ export const holderShift: Rule = {
     if (!input.holders) return notChecked('The holder scan has not been run.')
     const start = recentStart(input)
     const top = input.holders.data.holders.slice(0, TOP)
+    // Ranks can be settled before a scan ends, once too little is unread to change them.
+    const settled = input.holders.complete || (top.length === TOP && top.every((holder) => holder.rankConfirmed))
     const rows = top.flatMap((holder) => {
       const entry = input.accounts.find((item) => item.account === holder.account)
       return entry && coversRecent(entry, start) ? [{ holder, entry, change: entry.activity.netSince(start) }] : []
     })
     const missing = top.length - rows.length
+    const unexplained = rows.filter(({ entry }) => addsUp(entry) === false).length
+    const mismatch = `The movements read for ${unexplained} of these accounts do not add up to the current balance, so some may be missing.`
+    const named = settled ? 'ten largest accounts' : 'ten largest accounts read so far'
     if (rows.length === 0) return notChecked('None of the ten largest accounts could be read back 30 days.')
     const total = rows.reduce((sum, row) => sum + row.change, 0n)
     const size = total < 0n ? -total : total
     if (!shareAtLeast(size, supplyOf(input), SHIFT_POINTS)) {
-      const detail = `Balances of ${rows.length} of the ten largest accounts changed by ${signed(total)} ${input.asset.code} in all, below 5% of supply.`
-      return missing === 0 ? none(detail) : notChecked(`${detail} The other ${missing} could not be read back 30 days.`)
+      const detail = `Balances of ${rows.length} of the ${named} changed by ${signed(total)} ${input.asset.code} in all, below 5% of supply.`
+      const gaps = [
+        ...(settled ? [] : [partialHolders]),
+        ...(missing > 0 ? [`The other ${missing} could not be read back 30 days.`] : []),
+        ...(unexplained > 0 ? [mismatch] : []),
+      ]
+      return gaps.length === 0 ? none(detail) : notChecked([detail, ...gaps].join(' '))
     }
     return found({
-      observed: `${rows.length} of today’s ten largest accounts together hold ${groupDigits(formatAmount(size))} ${input.asset.code} ${total < 0n ? 'less' : 'more'} than 30 days ago, ${share(size, supplyOf(input))} of supply.`,
+      observed: `${rows.length} of ${settled ? 'today’s' : 'the'} ${named} together hold ${groupDigits(formatAmount(size))} ${input.asset.code} ${total < 0n ? 'less' : 'more'} than 30 days ago, ${share(size, supplyOf(input))} of supply.`,
       interpretation: 'Supply has recently become more or less concentrated among these accounts. Issuance, custody moves and exchange deposits can all do this.',
       items: rows
         .filter((row) => row.change !== 0n)
@@ -196,6 +206,8 @@ export const holderShift: Rule = {
       strengthReason: 'Rebuilt from transfers. Horizon keeps no past holder lists.',
       limitations: [
         'Accounts that left the top ten during the period are not seen.',
+        ...(settled ? [] : [partialHolders]),
+        ...(unexplained > 0 ? [mismatch] : []),
         ...(missing > 0 ? [`${missing} of the ten accounts could not be read back 30 days and are left out.`] : []),
       ],
     })

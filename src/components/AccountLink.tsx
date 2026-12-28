@@ -1,20 +1,18 @@
 import { createContext, type MouseEvent, type ReactNode, useContext } from 'react'
-import type { AssetId } from '../../shared/assetId.ts'
 
 interface Navigation {
-  asset: AssetId
   openAccount: (account: string) => void
+  urlOf: (account: string) => string
+  /** The only accounts that can be opened, as in a saved report. Any, if absent. */
+  only?: ReadonlySet<string>
 }
 
 export const AccountNavigation = createContext<Navigation | null>(null)
 
-export const accountUrl = (asset: AssetId, account: string) =>
-  `?asset=${asset.code}:${asset.issuer}&account=${account}`
-
 /** Opens an account inside the current investigation. Contracts stay as text. */
 export function AccountLink({ address, children }: { address: string; children?: ReactNode }) {
   const navigation = useContext(AccountNavigation)
-  if (!navigation || !address.startsWith('G')) return <span className="address">{children ?? address}</span>
+  if (!navigation || !address.startsWith('G') || navigation.only?.has(address) === false) return <span className="address">{children ?? address}</span>
 
   function open(event: MouseEvent) {
     // Leave new-tab and new-window clicks to the browser.
@@ -23,7 +21,7 @@ export function AccountLink({ address, children }: { address: string; children?:
     navigation!.openAccount(address)
   }
   return (
-    <a className="address" href={accountUrl(navigation.asset, address)} onClick={open}>
+    <a className="address" href={navigation.urlOf(address)} onClick={open}>
       {children ?? address}
     </a>
   )

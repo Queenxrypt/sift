@@ -12,7 +12,7 @@ const fails = (code: ApiErrorCode = 'network'): JobResult<Fake> => ({ ok: false,
 async function follow(replies: JobResult<Fake>[], { autoStart = false, act = '' } = {}) {
   const asked: string[] = []
   const views: Partial<JobView<Fake>>[] = []
-  let view: JobView<Fake> = { job: null, error: null, busy: false, retrying: false }
+  let view: JobView<Fake> = { job: null, error: null, busy: false, retrying: false, lost: false }
   const follower = followJob<Fake>({
     autoStart, pollMs: 1, retryMs: 1, maxRetryMs: 2,
     control: async (action) => {
@@ -46,7 +46,7 @@ test('failed progress checks are retried until the job answers again', async () 
   assert.ok(asked.every((action) => action === 'read'))
   // The last progress stays on screen beside the problem.
   assert.ok(views.some((one) => one.retrying && one.error && one.job?.state === 'running'))
-  assert.deepEqual(view, { job: { state: 'finished', pauseReason: null }, error: null, busy: false, retrying: false })
+  assert.deepEqual(view, { job: { state: 'finished', pauseReason: null }, error: null, busy: false, retrying: false, lost: false })
 })
 
 test('a request that can never succeed is not repeated', async () => {
@@ -93,4 +93,20 @@ test('a failed pause keeps following the running scan', async () => {
   follower.stop()
   assert.deepEqual(asked, ['read', 'pause', 'read', 'read'])
   assert.ok(views.some((one) => one.error && one.retrying))
+})
+
+test('says so when the server lost a job, and reads small ones again', async () => {
+  // As after a restart: the job was running, and now the server has never heard of it.
+  const large = await follow([is('running'), { ok: true, job: { state: 'not_started' } }])
+  assert.deepEqual([large.view.job?.state, large.view.lost, large.asked], ['not_started', true, ['read', 'read']])
+  const small = await follow([is('running'), { ok: true, job: { state: 'not_started' } }, is('running'), is('finished')], { autoStart: true })
+  assert.deepEqual([small.view.job?.state, small.view.lost, small.asked], ['finished', true, ['read', 'read', 'start', 'read']])
+  // A first visit has lost nothing.
+  const first = await follow([{ ok: true, job: { state: 'not_started' } }, is('finished')], { autoStart: true })
+  assert.equal(first.view.lost, false)
+})
+
+test('a queued job is followed until it runs', async () => {
+  const { asked, view } = await follow([is('queued'), is('queued'), is('running'), is('finished')])
+  assert.deepEqual([asked.length, view.job?.state], [4, 'finished'])
 })

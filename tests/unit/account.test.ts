@@ -172,6 +172,8 @@ interface World {
   balance?: string
   account?: HorizonAccount | null
   ledger?: number
+  /** How many effects pages time out before any is answered. */
+  timeouts?: number
   fail?: (path: string, params: Record<string, string>) => HorizonError | null | false
 }
 
@@ -183,11 +185,15 @@ function harness(world: World) {
   const operations = records.flatMap(([op]) => op ?? [])
   const effects = records.flatMap(([, list]) => list.toReversed())
   const requested: string[] = []
+  const limits: number[] = []
   const token = (value: string) => {
     const [id = '0', index = '0'] = value.split('-')
     return BigInt(id) * 1000n + BigInt(index)
   }
+  let timeouts = world.timeouts ?? 0
   const get: HorizonGet = async (path, params = {}) => {
+    if (path.endsWith('/effects') && timeouts > 0 && timeouts--) throw new HorizonError('timeout', 'Late.', path, 2)
+    limits.push(Number(params.limit))
     requested.push(`${path}?${params.cursor ?? ''}${params.order === 'asc' ? 'asc' : ''}`)
     const failure = world.fail?.(path, params)
     if (failure) throw failure
@@ -211,7 +217,7 @@ function harness(world: World) {
     return { body: body as never, url: path, retries: 0, retrievedAt: '2026-12-26T00:00:00.000Z', latestLedger: world.ledger ?? 1_000_000 }
   }
   const job = createAccountJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, account: 'ME' })
-  return { job, requested }
+  return { job, requested, limits }
 }
 
 async function run(world: World) {
@@ -371,4 +377,17 @@ test('tells a new trustline from a new limit by its effect', () => {
     effect(1, 1, { type: 'trustline_created', ...TEST }),
   ], true)
   assert.deepEqual(activity.evidence().assetChanges.map((one) => one.created), [false, false, true])
+})
+
+test('history that times out is read in smaller pages, to the same totals', async () => {
+  const records = [created, ...Array.from({ length: 449 }, (_, i) => pay(i + 2, 'A', '1'))]
+  const whole = await run({ records, balance: '451' })
+  const { job, limits } = harness({ records, balance: '451', timeouts: 1 })
+  job.start()
+  await job.settled()
+  const { state, section } = job.snapshot()
+  assert.equal(state, 'finished')
+  assert.ok(limits.includes(50))
+  assert.deepEqual(section.data!.activity, whole.activity)
+  assert.equal(section.data!.activity.reachedStart, true)
 })

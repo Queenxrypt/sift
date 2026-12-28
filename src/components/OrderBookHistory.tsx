@@ -6,12 +6,13 @@ interface Props {
   historyStart: string | null
   finished: boolean
   busy: boolean
-  onOlder: () => void
+  /** Null when nothing more can be read, as in a saved report. */
+  onOlder: (() => void) | null
 }
 
 /** How far back order-book trades were read, which decides what a match can show. */
 export function OrderBookHistory({ orderBook, historyStart, finished, busy, onOlder }: Props) {
-  const { trades, pairs, pairsComplete, pages, pagesPerRequest, unread, failed } = orderBook
+  const { trades, pairs, pairsComplete, pages, pagesPerRequest, unread, failed, full } = orderBook
   if (pairs === 0) return null
   const more = pairs - pairsComplete - unread.length
   return (
@@ -36,7 +37,10 @@ export function OrderBookHistory({ orderBook, historyStart, finished, busy, onOl
         The trade types, largest trades and most active accounts above still cover only the latest
         1,000 trades in each pair.
       </p>
-      {finished && pairsComplete < pairs && (
+      {finished && full && onOlder && (
+        <p className="calculation">SIFT has read as many older trades as it can keep for one asset.</p>
+      )}
+      {finished && !full && onOlder && pairsComplete < pairs && (
         <div className="scan">
           <p>This reads up to {pagesPerRequest} more pages, smallest pairs first, and continues from where it stopped.</p>
           <button type="button" className="secondary" disabled={busy} onClick={onOlder}>Read older trades</button>

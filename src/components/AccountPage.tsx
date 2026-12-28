@@ -1,12 +1,14 @@
-import { type MouseEvent, useEffect, useRef } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useRef } from 'react'
 import type { AccountJob } from '../../shared/account.ts'
 import type { AssetId } from '../../shared/assetId.ts'
+import type { PatternJob } from '../../shared/patterns.ts'
 import type { Supply } from '../../shared/report.ts'
 import { count } from '../format.ts'
+import type { JobSource } from '../followJob.ts'
 import { useJob } from '../useJob.ts'
 import { AccountFindings } from './AccountFindings.tsx'
 import { AccountView } from './AccountView.tsx'
-import { JobFailure, JobProgress } from './JobStatus.tsx'
+import { JobFailure, JobProgress, workLabel } from './JobStatus.tsx'
 import { ReportSection } from './ReportSection.tsx'
 
 interface Props {
@@ -16,10 +18,26 @@ interface Props {
   onClose: () => void
 }
 
-export function AccountPage({ asset, account, supply, onClose }: Props) {
+/** An account in a live investigation. */
+export function AccountPage(props: Props) {
+  const source = useJob<AccountJob>('/api/account', props.asset, true, props.account)
+  const { job } = useJob<PatternJob>('/api/patterns', props.asset, false)
+  const { asset } = props
+  return <AccountReport {...props} source={source} patterns={job} reportUrl={`?asset=${asset.code}:${asset.issuer}`} />
+}
+
+interface ReportProps extends Props {
+  source: JobSource<AccountJob>
+  patterns: PatternJob | null
+  reportUrl: string
+  /** Shown under the address. */
+  notice?: ReactNode
+}
+
+export function AccountReport({ asset, account, supply, onClose, source, patterns, reportUrl, notice }: ReportProps) {
   const heading = useRef<HTMLHeadingElement>(null)
-  const { job, error, busy, retrying, act } = useJob<AccountJob>('/api/account', asset, true, account)
-  const failure = error && <JobFailure error={error} retrying={retrying} onReconnect={() => act('read')} />
+  const { job, error, busy, retrying, lost, act } = source
+  const failure = error && <JobFailure error={error} retrying={retrying} onReconnect={() => act?.('read')} />
 
   useEffect(() => {
     window.scrollTo(0, 0)
@@ -36,17 +54,18 @@ export function AccountPage({ asset, account, supply, onClose }: Props) {
   return (
     <article className="report">
       <p className="back">
-        <a href={`?asset=${asset.code}:${asset.issuer}`} onClick={back}>Back to the {asset.code} report</a>
+        <a href={reportUrl} onClick={back}>Back to the {asset.code} report</a>
       </p>
       <h2 ref={heading} tabIndex={-1}>Account</h2>
       <p className="address">{account}</p>
-      <AccountFindings asset={asset} account={account} />
+      {notice}
+      <AccountFindings patterns={patterns} account={account} />
       {!started && (failure ?? <p className="loading">Reading this account from Stellar Mainnet&hellip;</p>)}
       {started && (
         <ReportSection
           title={`Activity in ${asset.code}`}
           section={started.section}
-          statusLabel={started.state === 'running' ? 'Reading, partial' : undefined}
+          statusLabel={workLabel(started.state, 'Reading, partial')}
           lead={
             <>
               {failure}
@@ -54,9 +73,9 @@ export function AccountPage({ asset, account, supply, onClose }: Props) {
                 <JobProgress
                   label="Account reading progress"
                   percent={null}
-                  running={started.state === 'running'}
-                  pauseReason={started.pauseReason}
+                  job={started}
                   busy={busy}
+                  lost={lost}
                   act={act}
                 >
                   {count(started.progress.operations)} operations and {count(started.progress.effects)}{' '}
@@ -74,7 +93,7 @@ export function AccountPage({ asset, account, supply, onClose }: Props) {
               supply={supply}
               finished={started.state === 'finished'}
               busy={busy}
-              onOlder={() => act('older')}
+              onOlder={act && (() => act('older'))}
             />
           )}
         </ReportSection>

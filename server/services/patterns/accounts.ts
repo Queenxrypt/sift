@@ -1,6 +1,6 @@
 import { parseAmount } from '../../../shared/decimal.ts'
 import type { Evidence, FindingItem } from '../../../shared/patterns.ts'
-import { type AccountEvidence, accountEvidence, coversRecent, day, minute, operationEvidence, type PatternInput, RECENT_DAYS, recentStart, supplyOf } from './input.ts'
+import { type AccountEvidence, accountEvidence, addsUp, coversRecent, day, minute, operationEvidence, type PatternInput, RECENT_DAYS, recentStart, supplyOf } from './input.ts'
 import { amount, big, found, none, notChecked, number, type Outcome, type Rule, share, signed, times } from './rule.ts'
 
 const HOUR = 3_600_000
@@ -362,6 +362,7 @@ export const balanceChanges: Rule = {
     const start = recentStart(input)
     const tested = input.accounts.filter((entry) => entry.account !== input.asset.issuer && entry.investigation.profile && coversRecent(entry, start))
     if (tested.length === 0) return notChecked('No account examined could be read back 30 days.')
+    const unexplained = new Set(tested.filter((entry) => addsUp(entry) === false))
     const changed = tested.flatMap((entry) => {
       const now = parseAmount(entry.investigation.profile!.assetBalance?.balance ?? '0')
       const change = entry.activity.netSince(start)
@@ -373,8 +374,13 @@ export const balanceChanges: Rule = {
     if (changed.length === 0) {
       const detail = `None of ${times(tested.length, 'account')} doubled or halved with a change of 0.1% of supply or more.`
       const missing = input.accountsFailed + input.accounts.filter((entry) => entry.account !== input.asset.issuer && !coversRecent(entry, start)).length
-      return missing === 0 ? none(detail) : notChecked(`${detail} Another ${times(missing, 'account')} could not be read back 30 days.`)
+      const gaps = [
+        ...(missing > 0 ? [`Another ${times(missing, 'account')} could not be read back 30 days.`] : []),
+        ...(unexplained.size > 0 ? [`The movements read for ${times(unexplained.size, 'account')} do not add up to ${unexplained.size === 1 ? 'its' : 'their'} balance, so a change could be missed.`] : []),
+      ]
+      return gaps.length === 0 ? none(detail) : notChecked([detail, ...gaps].join(' '))
     }
+    const doubtful = changed.filter(({ entry }) => unexplained.has(entry)).length
     changed.sort((a, b) => big(a.size, b.size))
     return found({
       observed: `${times(changed.length, 'account')} at least doubled or halved ${changed.length === 1 ? 'its' : 'their'} ${input.asset.code} balance, by 0.1% of supply or more.`,
@@ -385,7 +391,7 @@ export const balanceChanges: Rule = {
           .toSorted((a, b) => big(a.amount, b.amount) || (a.operation < b.operation ? -1 : 1))[0]!
         return {
           accounts: [entry.account],
-          text: `${entry.roles.join(', ')}. ${before === 0n ? 'Started from zero' : change > 0n ? 'Increased' : 'Decreased'}`,
+          text: `${entry.roles.join(', ')}. ${before === 0n ? 'Started from zero' : change > 0n ? 'Increased' : 'Decreased'}${unexplained.has(entry) ? '. Its movements do not add up to its balance, so this change is approximate' : ''}`,
           measurements: [
             { label: `On ${day(start)}`, value: amount(before) },
             { label: 'Now', value: amount(now) },
@@ -397,9 +403,14 @@ export const balanceChanges: Rule = {
       period: `Last ${RECENT_DAYS} days, from ${day(start)}.`,
       method: 'Rebuild the earlier balance from the current one and every movement since. Triggers when it doubled or halved and the change is at least 0.1% of supply.',
       thresholdReason: 'Doubling or halving is a change of position, not routine use. The 0.1% minimum leaves out small accounts.',
-      strength: 'strong',
-      strengthReason: 'Every movement of these accounts in the period was read.',
-      limitations,
+      strength: doubtful > 0 ? 'limited' : 'strong',
+      strengthReason: doubtful > 0
+        ? `The movements read for ${times(doubtful, 'account')} do not add up to ${doubtful === 1 ? 'its' : 'their'} current balance, so some may be missing.`
+        : 'Every movement of these accounts in the period was read.',
+      limitations: [
+        ...limitations,
+        ...(unexplained.size > doubtful ? [`The movements read for ${times(unexplained.size - doubtful, 'other account')} do not add up to ${unexplained.size - doubtful === 1 ? 'its' : 'their'} balance, so a change there could be missed.`] : []),
+      ],
     })
   },
 }
