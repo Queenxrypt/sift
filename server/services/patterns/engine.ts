@@ -3,7 +3,7 @@ import { accountLinks, balanceChanges, largeFlows, largeTransfers, manyCounterpa
 import { holdersWhoTrade, recurringAccounts } from './cross.ts'
 import { holderShift, largeHolder, otherLocations, topHolders } from './holders.ts'
 import type { PatternInput } from './input.ts'
-import { type Rule, toFinding } from './rule.ts'
+import { notChecked, type Rule, toFinding } from './rule.ts'
 import { activitySpikes, largeTrades, tradingConcentration, twoWayTrading } from './trading.ts'
 
 /** Run in this order. The last rule draws on the findings before it. */
@@ -35,7 +35,7 @@ export function analysePatterns(input: PatternInput): { findings: Finding[]; che
   const findings: Finding[] = []
   const checks: RuleCheck[] = []
   for (const rule of RULES) {
-    const result = rule.run(input, findings)
+    const result = rule.needsSupply && input.supply.denominator === null ? notChecked('Horizon’s supply figures were missing or incomplete, so shares of supply are unknown.') : rule.run(input, findings)
     const { id, category, title } = rule
     if (result.outcome === 'found') {
       const finding = toFinding(rule, result.draft)

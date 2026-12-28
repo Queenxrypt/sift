@@ -254,6 +254,9 @@ export function createAccountJob(options: AccountOptions) {
     get state() {
       return runner.state
     },
+    get rateLimited() {
+      return runner.state === 'paused' && runner.lastErrorKind === 'rate_limited'
+    },
     snapshot(): StartedJob<AccountProgress, AccountInvestigation> {
       runner.touch()
       const { state, pauseReason, failedCount, lastError } = runner

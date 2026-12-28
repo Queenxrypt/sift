@@ -46,15 +46,15 @@ export function Summary({ report, holders, trading, patterns }: Props) {
     <>
       <dl className="stats">
         <div>
-          <dt>Total supply</dt>
-          <dd>{report.supply.data ? groupDigits(report.supply.data.total.split('.')[0]!) : 'n/a'}</dd>
+          <dt>{report.supply.coverage.status === 'partial' ? 'Supply found, incomplete' : 'Total supply'}</dt>
+          <dd>{report.supply.data?.total ? groupDigits(report.supply.data.total.split('.')[0]!) : 'n/a'}</dd>
         </div>
         <div>
           <dt>{holders?.state === 'finished' ? 'Accounts with a balance' : 'Accounts with a balance, so far'}</dt>
           <dd>{held ? count(held.positiveHolders) : 'n/a'}</dd>
         </div>
         <div>
-          <dt>{holders?.state === 'finished' ? 'Held by top 10' : 'Held by top 10, so far'}</dt>
+          <dt>{held && held.denominators.supply === null ? 'Held by top 10, supply incomplete' : holders?.state === 'finished' ? 'Held by top 10' : 'Held by top 10, so far'}</dt>
           <dd>{topTen ? `${topTen}%` : 'n/a'}</dd>
         </div>
         <div>

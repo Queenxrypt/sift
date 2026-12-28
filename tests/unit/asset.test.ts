@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createHorizonClient } from '../../server/horizon/client.ts'
+import { createHorizonClient, HorizonError } from '../../server/horizon/client.ts'
 import type { HorizonAsset } from '../../server/horizon/types.ts'
 import { investigateAsset, LookupError } from '../../server/services/asset.ts'
 
@@ -54,6 +54,19 @@ test('a missing supply field makes coverage partial, not zero', async () => {
   assert.equal(supply.coverage.status, 'partial')
   assert.match(supply.coverage.errors.join(), /contracts_amount/)
   assert.equal(supply.data?.components.find((row) => row.key === 'contracts')?.amount, null)
+})
+
+test('supply that Horizon did not return has no total, rather than zero', async () => {
+  const { asset_type, asset_code, asset_issuer } = record
+  const bare = await investigateAsset(client(() => page({ asset_type, asset_code, asset_issuer })), asset)
+  assert.equal(bare.supply.coverage.status, 'unavailable')
+  assert.equal(bare.supply.data?.total, null)
+  // A supply that really is zero is still a figure.
+  const zero = await investigateAsset(client(() => page({
+    ...record, claimable_balances_amount: '0.0000000', liquidity_pools_amount: '0.0000000', contracts_amount: '0.0000000',
+    balances: { authorized: '0.0000000', authorized_to_maintain_liabilities: '0.0000000', unauthorized: '0.0000000' },
+  })), asset)
+  assert.equal(zero.supply.data?.total, '0.0000000')
 })
 
 test('distinguishes a missing asset from a missing issuer', async () => {
@@ -110,4 +123,41 @@ test('classifies rate limits, connection failures and timeouts', async () => {
       }),
   })
   await assert.rejects(hanging('/assets'), { kind: 'timeout' })
+})
+
+test('a malformed asset response names what was wrong', async () => {
+  const { balances } = record
+  const cases: [unknown, RegExp][] = [
+    [null, /list of assets/],
+    [{}, /list of assets/],
+    [{ _embedded: { records: 'none' } }, /list of assets/],
+    [{ _embedded: { records: [null] } }, /list of assets/],
+    [{ _embedded: { records: [{ ...record, asset_type: undefined }] } }, /asset_type/],
+    [{ _embedded: { records: [{ ...record, contracts_amount: 'lots' }] } }, /contracts_amount/],
+    [{ _embedded: { records: [{ ...record, balances: { ...balances, authorized: 12 } }] } }, /balances\.authorized/],
+    [{ _embedded: { records: [{ ...record, num_contracts: '7' }] } }, /num_contracts/],
+  ]
+  for (const [body, message] of cases) {
+    await assert.rejects(investigateAsset(client(() => json(body)), asset), (error: unknown) =>
+      error instanceof HorizonError && error.kind === 'upstream' && message.test(error.message) && error.url.includes('/assets'))
+  }
+})
+
+test('a malformed issuer response leaves the asset report intact', async () => {
+  for (const body of [null, [], { home_domain: { nested: true } }]) {
+    const report = await investigateAsset(client(() => page(record), () => json(body)), asset)
+    assert.equal(report.issuer.coverage.status, 'unavailable')
+    assert.match(report.issuer.coverage.errors.join(), /issuer account/)
+    assert.equal(report.supply.coverage.status, 'complete')
+  }
+})
+
+test('no share is given of a supply with a part missing', async () => {
+  const { contracts_amount: _, ...rest } = record
+  const { supply } = await investigateAsset(client(() => page(rest)), asset)
+  assert.equal(supply.data!.denominator, null)
+  assert.ok(supply.data!.components.every((row) => row.share === null))
+  assert.match(supply.data!.calculation, /cannot be calculated/)
+  const whole = await investigateAsset(client(() => page(record)), asset)
+  assert.equal(whole.supply.data!.denominator, whole.supply.data!.total)
 })

@@ -70,7 +70,8 @@ export interface StudiedAccount {
 export type InputState = 'complete' | 'partial' | 'missing'
 
 export interface PatternAnalysis {
-  inputs: { holders: InputState; trading: InputState }
+  /** `orderBookPages` tells whether older trades were read after this ran. */
+  inputs: { holders: InputState; trading: InputState; orderBookPages: number }
   findings: Finding[]
   checks: RuleCheck[]
   accounts: StudiedAccount[]

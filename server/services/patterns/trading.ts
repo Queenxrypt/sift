@@ -1,7 +1,7 @@
 import type { FindingItem } from '../../../shared/patterns.ts'
-import type { PairEvidence, TradeRow } from '../trading/job.ts'
+import { LISTED_MATCHES, type OrderBookEvidence, type PairEvidence, type TradeRow } from '../trading/job.ts'
 import { accountEvidence, day, minute, operationEvidence, type PatternInput, supplyOf } from './input.ts'
-import { amount, big, found, none, notChecked, number, type Rule, scaleNote, share, shareAtLeast, times } from './rule.ts'
+import { amount, big, found, none, notChecked, number, type Outcome, type Rule, scaleNote, share, shareAtLeast, times } from './rule.ts'
 
 const DAY = 86_400_000
 const BASELINE_DAYS = 28
@@ -14,12 +14,22 @@ const LARGE_TRADE = 10n
 const LEADERS = 5
 const MIN_PARTICIPANTS = 20
 const LEADER_SHARE = 50n
-const EACH_WAY = 5
-const NET_LIMIT = 20n
 
 const NOT_RUN = 'The trading scan has not been run.'
 const PAIRS_LIMIT = 'Only the 20 busiest pairs found are examined. Swaps inside smart contracts are not in Horizon’s trade records.'
 const scanLimits = (input: PatternInput) => [PAIRS_LIMIT, ...(input.trading!.complete ? [] : ['The trading scan did not finish.'])]
+
+/** Says which pairs have trades beyond those read one by one, or null if none do. */
+export function unreadTrades(pairs: PairEvidence[]): string | null {
+  const older = pairs.filter((pair) => !pair.tradesComplete).length
+  return older === 0 ? null : `${times(older, 'pair')} ${older === 1 ? 'has' : 'have'} older trades that were not read`
+}
+
+/** A negative result, which is definite only when every trade was read. */
+function nothing(input: PatternInput, pairs: PairEvidence[], detail: string): Outcome {
+  const reasons = [unreadTrades(pairs), input.trading!.complete ? null : 'the trading scan did not finish'].filter((one) => one !== null)
+  return reasons.length === 0 ? none(detail) : notChecked(`Threshold not met in the trades read, but ${reasons.join(' and ')}.`)
+}
 
 interface Spike {
   pair: PairEvidence
@@ -66,9 +76,9 @@ export const activitySpikes: Rule = {
     const ready = input.trading.pairs.filter((pair) => pair.daysComplete)
     const spikes = ready.flatMap(findSpikes)
     if (spikes.length === 0) {
-      return ready.length === 0 && !input.trading.complete
-        ? notChecked('No pair’s daily history has been read in full yet.')
-        : none(`No day in ${times(ready.length, 'pair')} was far above the four weeks before it.`)
+      const detail = `No day in ${times(ready.length, 'pair')} was far above the four weeks before it.`
+      if (input.trading.complete && ready.length === input.trading.pairs.length) return none(detail)
+      return notChecked(ready.length === 0 ? 'No pair’s daily history has been read in full yet.' : `${detail} The daily history of other pairs was not read in full.`)
     }
     // Newest first, as recent changes are the ones that can still be followed up.
     spikes.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : b.trades - a.trades))
@@ -115,7 +125,7 @@ export const largeTrades: Rule = {
       const volume = pair.trades.reduce((sum, row) => sum + row.amount, 0n)
       return pair.trades.filter((row) => shareAtLeast(row.amount, volume, LARGE_TRADE)).map((row) => ({ pair, row, volume }))
     })
-    if (large.length === 0) return none(`No trade made up 10% of the volume read in any of ${times(tested.length, 'pair')}.`)
+    if (large.length === 0) return nothing(input, tested, `No trade made up 10% of the volume read in any of ${times(tested.length, 'pair')}.`)
     large.sort((a, b) => big(a.row.amount, b.row.amount))
     const partial = large.some(({ pair }) => !pair.tradesComplete)
     return found({
@@ -138,7 +148,7 @@ export const largeTrades: Rule = {
       strength: partial ? 'limited' : 'strong',
       strengthReason: partial
         ? 'The share is of each pair’s latest trades. It would be lower against the full history.'
-        : 'Every trade of these pairs was read.',
+        : 'Every trade that Horizon keeps for these pairs was read.',
       limitations: scanLimits(input),
     })
   },
@@ -168,7 +178,7 @@ export const tradingConcentration: Rule = {
     const involved = rows.filter((row) => names.has(row.seller ?? '') || names.has(row.buyer ?? '')).length
     const portion = share(BigInt(involved), BigInt(rows.length))
     if (!shareAtLeast(BigInt(involved), BigInt(rows.length), LEADER_SHARE)) {
-      return none(`The five most active accounts took part in ${portion} of trades, below 50%.`)
+      return nothing(input, input.trading.pairs, `The five most active accounts took part in ${portion} of the ${times(rows.length, 'trade')} read, below 50%.`)
     }
     const complete = input.trading.complete && input.trading.pairs.every((pair) => pair.tradesComplete)
     return found({
@@ -193,63 +203,80 @@ export const tradingConcentration: Rule = {
       method: 'Count the trades that involve any of the five most active accounts. A trade between two of them counts once. Triggers at 50% or more, with at least 100 trades and 20 accounts.',
       thresholdReason: 'At half, five accounts take part in more trades than happen without them.',
       strength: complete ? 'strong' : 'limited',
-      strengthReason: complete ? 'Every trade of these pairs was read.' : 'Measured on up to 1,000 of the latest trades in each pair, so older trades could change the share.',
+      strengthReason: complete ? 'Every trade that Horizon keeps for these pairs was read.' : 'Measured on up to 1,000 of the latest trades in each pair, so older trades could change the share.',
       limitations: [...scanLimits(input), 'Trades with a liquidity pool name only one account.'],
     })
   },
 }
 
-/** The same two accounts sell to each other in both directions and end up near even. */
+/** Lists the pairs whose order-book history stops short, and where. */
+function unreadBook(book: OrderBookEvidence): string | null {
+  const { unread } = book
+  if (unread.length === 0) return null
+  const named = unread.slice(0, 5).map(({ code, from }) => `${code}${from ? ` (read back to ${day(from)})` : ''}`)
+  const more = unread.length - named.length
+  return `${times(unread.length, 'pair')} ${unread.length === 1 ? 'has' : 'have'} older trades that were not read: ${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+}
+
+/** The order book matched the same two accounts in both directions, near even. */
 export const twoWayTrading: Rule = {
   id: 'two-way-trading',
   category: 'trading',
-  title: 'Two accounts repeatedly trade back and forth',
+  title: 'Two accounts are repeatedly matched in both directions',
   run(input) {
-    if (!input.trading) return notChecked(NOT_RUN)
-    const matches = input.trading.pairs.flatMap((pair) => {
-      const groups = new Map<string, TradeRow[]>()
-      for (const row of pair.trades) {
-        if (!row.seller || !row.buyer || row.seller === row.buyer) continue
-        const key = [row.seller, row.buyer].sort().join(' ')
-        const group = groups.get(key)
-        if (group) group.push(row)
-        else groups.set(key, [row])
-      }
-      return [...groups].flatMap(([key, rows]) => {
-        const [first, second] = key.split(' ') as [string, string]
-        const out = rows.filter((row) => row.seller === first)
-        const back = rows.filter((row) => row.seller === second)
-        const sold = out.reduce((sum, row) => sum + row.amount, 0n)
-        const bought = back.reduce((sum, row) => sum + row.amount, 0n)
-        const net = sold > bought ? sold - bought : bought - sold
-        const even = sold + bought > 0n && net * 100n <= (sold + bought) * NET_LIMIT
-        return out.length >= EACH_WAY && back.length >= EACH_WAY && even ? [{ pair, first, second, rows, out, back, sold, bought, net }] : []
-      })
-    })
-    if (matches.length === 0) return none('No two accounts traded at least five times each way and ended near even.')
-    matches.sort((a, b) => b.rows.length - a.rows.length || (a.first < b.first ? -1 : 1))
-    const partial = matches.some(({ pair }) => !pair.tradesComplete)
-    const moments = matches.flatMap(({ rows }) => rows.map((row) => row.at)).sort()
+    if (!input.trading || !input.orderBook) return notChecked(NOT_RUN)
+    const { matches, trades, pairs } = input.orderBook
+    const unread = unreadBook(input.orderBook)
+    const reasons = [unread, input.trading.complete ? null : 'the trading scan did not finish'].filter((one) => one !== null)
+    if (matches.length === 0) {
+      return reasons.length === 0
+        ? none(`No two accounts were matched at least five times each way and ended near even. This covers all ${times(trades, 'order-book trade')} that Horizon keeps for the ${times(pairs, 'pair')} found.`)
+        : notChecked(`Threshold not met in the trades read, but ${reasons.join(' and ')}.`)
+    }
+    const whole = matches.every((match) => match.complete)
+    const samples = matches.flatMap((match) => match.sampled)
+    const paths = samples.filter((kind) => kind === 'book_path').length
+    const starts = matches.map((match) => match.from.at).sort()
+    const ends = matches.map((match) => match.to).sort()
     return found({
-      observed: `${times(matches.length, 'pair')} of accounts traded with each other at least five times in each direction, with little net change.${scaleNote(matches.reduce((sum, one) => sum + one.sold + one.bought, 0n), supplyOf(input))}`,
-      interpretation:
-        'Such trades add volume while moving few tokens overall. Two market makers quoting the same pair produce this too, because the network matches offers without either side choosing the other.',
-      items: matches.map(({ pair, first, second, rows, out, back, sold, bought, net }) => ({
-        accounts: [first, second],
-        text: `Traded against ${pair.code}, ${day(rows.at(-1)!.at)} to ${day(rows[0]!.at)}`,
-        measurements: [
-          { label: 'First sold to second', value: `${amount(sold)} in ${times(out.length, 'trade')}` },
-          { label: 'Second sold to first', value: `${amount(bought)} in ${times(back.length, 'trade')}` },
-          { label: 'Net change', value: `${amount(net)}, ${share(net, sold + bought)} of the total` },
-        ],
-        evidence: [operationEvidence(out[0]!.operation, 'Latest one way'), operationEvidence(back[0]!.operation, 'Latest the other way')],
-      })),
-      period: `${day(moments[0]!)} to ${day(moments.at(-1)!)}.`,
-      method: 'Group order-book trades by the two accounts matched. Triggers at five or more trades each way, when the net change is at most 20% of the total traded.',
+      observed: `In ${reasons.length === 0 ? 'all the order-book history Horizon keeps' : 'the order-book history read so far'}, ${times(matches.length, 'pair')} of accounts ${matches.length === 1 ? 'was' : 'were'} matched at least five times in each direction, with little net change.${scaleNote(matches.reduce((sum, one) => sum + one.out.volume + one.back.volume, 0n), supplyOf(input))}`,
+      interpretation: `${
+        paths > 0
+          ? `${paths === samples.length ? 'The operations sampled were path payments' : 'Some of the operations sampled were path payments'}, which convert one asset to another at the best prices on offer. The sender does not choose whose offer is used. `
+          : ''
+      }The network matches orders by price, so this does not show that either account chose, or knew of, the other. Such trades add volume while moving few tokens overall. Automated market making and arbitrage commonly produce them.`,
+      listed: LISTED_MATCHES,
+      items: matches.map((match) => {
+        const { first, second, out, back, net, sampled } = match
+        const sampledPaths = sampled.filter((kind) => kind === 'book_path').length
+        const offers = sampled.filter((kind) => kind === 'offer').length
+        return {
+          accounts: [first, second],
+          text: `Matched against ${match.code}, ${day(match.from.at)} to ${day(match.to)}`,
+          measurements: [
+            { label: 'First sold, second bought', value: `${amount(out.volume)} in ${times(out.trades, 'trade')}` },
+            { label: 'Second sold, first bought', value: `${amount(back.volume)} in ${times(back.trades, 'trade')}` },
+            { label: 'Net change', value: `${amount(net)}, ${share(net, out.volume + back.volume)} of the total` },
+            {
+              label: 'Operation types',
+              value: sampled.length === 0 ? 'Not looked up' : `${sampledPaths} of ${sampled.length} sampled were path payments${offers > 0 ? `, ${offers} ${offers === 1 ? 'was an offer' : 'were offers'}` : ''}`,
+            },
+            { label: 'History of this pair', value: match.complete ? 'All that Horizon keeps' : `Partial, read back to ${match.readFrom ? day(match.readFrom) : 'an unknown date'}` },
+          ],
+          evidence: [operationEvidence(out.latest.operation, 'Latest one way'), operationEvidence(back.latest.operation, 'Latest the other way')],
+        }
+      }),
+      period: `${day(starts[0]!)} to ${day(ends.at(-1)!)}.`,
+      method: 'Group order-book trades by the two accounts matched, in every pair found. Triggers at five or more trades each way, when the net change is at most 20% of the total traded. Up to three operations are looked up for each match to learn the trade type.',
       thresholdReason: 'Five each way makes a one-off reversal unlikely. A 20% limit keeps only cases where most of what was sold came back.',
-      strength: partial ? 'moderate' : 'strong',
-      strengthReason: partial ? 'These trades were read directly. Older trades between the same accounts were not.' : 'Every trade of these pairs was read.',
-      limitations: [...scanLimits(input), 'This does not show that the two accounts are related.'],
+      strength: whole ? 'strong' : 'limited',
+      strengthReason: whole ? 'Every order-book trade that Horizon keeps for these pairs was read.' : 'Older trades were not read. They could add matches, or undo one by widening its net change.',
+      limitations: [
+        ...(unread ? [`${unread}.`] : []),
+        ...(input.trading.complete ? [] : ['The trading scan did not finish.']),
+        'Trades with a liquidity pool name only one account, so they are not included. Swaps inside smart contracts are not in Horizon’s trade records.',
+        'This does not show that the two accounts are related.',
+      ],
     })
   },
 }

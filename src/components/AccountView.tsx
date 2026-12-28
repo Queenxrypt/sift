@@ -99,8 +99,8 @@ function Overview({ data, asset, supply }: ViewProps) {
           <dd>{data.isIssuer ? 'Issuer' : held ? whole(held.balance) : profile ? 'None' : 'n/a'}</dd>
         </div>
         <div>
-          <dt>Share of supply</dt>
-          <dd>{held && supply ? shareLabel(percentOf(held.balance, supply.total), held.balance) : 'n/a'}</dd>
+          <dt>Share of supply{held && supply?.denominator == null && ', supply incomplete'}</dt>
+          <dd>{held && supply?.denominator ? shareLabel(percentOf(held.balance, supply.denominator), held.balance) : 'n/a'}</dd>
         </div>
         <div><dt>Received in period</dt><dd>{whole(activity.received.amount)}</dd></div>
         <div><dt>Sent in period</dt><dd>{whole(activity.sent.amount)}</dd></div>

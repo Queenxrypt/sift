@@ -159,7 +159,7 @@ function Results({ data }: { data: PatternAnalysis }) {
       })}
       <div className="provenance">
         <Checks checks={data.checks} outcome="none" title="Rules checked that found nothing" />
-        <Checks checks={data.checks} outcome="not_checked" title="Rules that could not be checked" />
+        <Checks checks={data.checks} outcome="not_checked" title="Rules that could not be fully checked" />
         <details className="coverage">
           <summary>Accounts examined ({data.accounts.length})</summary>
           <dl className="facts">
@@ -192,13 +192,15 @@ interface Props {
 }
 
 export function Findings({ source, holders, trading }: Props) {
-  const { job, error, busy, act } = source
-  const failure = error && <JobFailure error={error} onReconnect={() => act('read')} />
+  const { job, error, busy, retrying, act } = source
   const scans = [['holder', holders], ['trading', trading]] as const
+  const waiting = scans.filter(([, scan]) => scan?.state !== 'finished').map(([name]) => name)
+  // Reading alone would never start an analysis whose first start failed.
+  const retry = (!job || job.state === 'not_started') && waiting.length === 0 ? 'start' : 'read'
+  const failure = error && <JobFailure error={error} retrying={retrying} onReconnect={() => act(retry)} />
   const running = scans.some(([, scan]) => scan?.state === 'running')
 
   if (!job || job.state === 'not_started') {
-    const waiting = scans.filter(([, scan]) => scan?.state !== 'finished').map(([name]) => name)
     return (
       <section className="report-section" id="findings">
         <header>
@@ -210,14 +212,12 @@ export function Findings({ source, holders, trading }: Props) {
           <div className="scan">
             <p>
               {waiting.length === 0
-                ? 'Starting the analysis.'
+                ? 'The scans have finished, so the analysis can start.'
                 : `SIFT looks for patterns once the ${waiting.join(' and ')} ${waiting.length > 1 ? 'scans have' : 'scan has'} finished. You can also analyse what has been read so far. Rules without enough data will say so.`}
             </p>
-            {waiting.length > 0 && (
-              <button type="button" className={running ? 'secondary' : undefined} disabled={busy} onClick={() => act('start')}>
-                {busy ? 'Starting…' : 'Analyse now'}
-              </button>
-            )}
+            <button type="button" className={running ? 'secondary' : undefined} disabled={busy} onClick={() => act('start')}>
+              {busy ? 'Starting…' : waiting.length > 0 ? 'Analyse now' : 'Start analysis'}
+            </button>
           </div>
         )}
       </section>
@@ -226,10 +226,12 @@ export function Findings({ source, holders, trading }: Props) {
 
   const { state, progress, pauseReason, section } = job
   const inputs = section.data?.inputs
+  const tradingData = trading && trading.state === 'finished' ? trading.section.data : null
+  const older = inputs !== undefined && (tradingData?.orderBook.pages ?? 0) > inputs.orderBookPages
   const newer =
     state === 'finished' &&
     inputs !== undefined &&
-    ((inputs.holders !== 'complete' && holders?.state === 'finished') || (inputs.trading !== 'complete' && trading?.state === 'finished'))
+    ((inputs.holders !== 'complete' && holders?.state === 'finished') || (inputs.trading !== 'complete' && trading?.state === 'finished') || older)
   return (
     <ReportSection
       id="findings"
@@ -254,7 +256,7 @@ export function Findings({ source, holders, trading }: Props) {
             </JobProgress>
           )}
           {newer && (
-            <div className="scan"><p>A scan has finished since this analysis ran. Analyse again to include it.</p></div>
+            <div className="scan"><p>{older ? 'Older trades have been read since this analysis ran.' : 'A scan has finished since this analysis ran.'} Analyse again to include {older ? 'them' : 'it'}.</p></div>
           )}
         </>
       }

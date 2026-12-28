@@ -1,8 +1,8 @@
-import { formatAmount, groupDigits, parseAmount, percentOf } from '../../../shared/decimal.ts'
+import { formatAmount, groupDigits, parseAmount } from '../../../shared/decimal.ts'
 import type { FindingItem } from '../../../shared/patterns.ts'
 import { HORIZON_URL } from '../../horizon/client.ts'
 import { accountEvidence, coversRecent, day, type PatternInput, RECENT_DAYS, recentStart, supplyOf } from './input.ts'
-import { found, none, notChecked, type Rule, share, shareAtLeast, signed } from './rule.ts'
+import { found, knownShare, none, notChecked, type Rule, share, shareAtLeast, signed } from './rule.ts'
 
 const TOP = 10
 const MAJORITY = 50n
@@ -17,13 +17,14 @@ const scanPeriod = (input: PatternInput) => `Current balances, as read by ${day(
 /** The ten largest accounts together hold more than half of the supply. */
 export const topHolders: Rule = {
   id: 'top-holders',
+  needsSupply: true,
   category: 'holders',
   title: 'Most of the supply is held by ten accounts',
   run(input) {
     if (!input.holders) return notChecked('The holder scan has not been run.')
     const { data, complete } = input.holders
     const top = data.concentration.find((row) => row.top === TOP)
-    if (!top?.shareOfSupply) return notChecked('Supply was not available.')
+    if (!top?.shareOfSupply) return notChecked('The supply figures read with the holders were missing or incomplete.')
     if (!shareAtLeast(parseAmount(top.amount), supplyOf(input), MAJORITY)) {
       const settled = complete || (top.maxShareOfSupply !== null && Number(top.maxShareOfSupply) < Number(MAJORITY))
       return settled
@@ -39,7 +40,7 @@ export const topHolders: Rule = {
         text: `Holder ${index + 1}${holder.cannotSign ? '. Its signers cannot authorize a payment, so the balance is locked' : ''}`,
         measurements: [
           { label: 'Balance', value: groupDigits(holder.balance) },
-          { label: 'Share of supply', value: `${holder.shareOfSupply ?? 'n/a'}%` },
+          { label: 'Share of supply', value: knownShare(holder.shareOfSupply) },
         ],
         evidence: [accountEvidence(holder.account)],
       })),
@@ -58,6 +59,7 @@ export const topHolders: Rule = {
 /** One account holds at least a tenth of the supply. */
 export const largeHolder: Rule = {
   id: 'large-holder',
+  needsSupply: true,
   category: 'holders',
   title: 'Single accounts hold a large share of supply',
   run(input) {
@@ -78,7 +80,7 @@ export const largeHolder: Rule = {
         ].filter(Boolean).join(' ') || 'Large individual balance',
         measurements: [
           { label: 'Balance', value: groupDigits(holder.balance) },
-          { label: 'Share of supply', value: `${holder.shareOfSupply}%` },
+          { label: 'Share of supply', value: knownShare(holder.shareOfSupply) },
         ],
         evidence: [accountEvidence(holder.account)],
       })),
@@ -95,6 +97,7 @@ export const largeHolder: Rule = {
 /** Pools, contracts or claimable balances hold a large share. Kept separate from accounts. */
 export const otherLocations: Rule = {
   id: 'other-locations',
+  needsSupply: true,
   category: 'holders',
   title: 'A large share of supply is outside ordinary accounts',
   run(input) {
@@ -108,7 +111,7 @@ export const otherLocations: Rule = {
         text: `${row.label}, all together`,
         measurements: [
           { label: 'Amount', value: groupDigits(row.amount) },
-          { label: 'Share of supply', value: `${percentOf(row.amount, input.supply.total)}%` },
+          { label: 'Share of supply', value: `${share(parseAmount(row.amount), supply)}` },
           ...(row.count === null ? [] : [{ label: 'Count', value: groupDigits(String(row.count)) }]),
         ],
         evidence: [
@@ -127,7 +130,7 @@ export const otherLocations: Rule = {
         text: `One liquidity pool, paired with ${pool.pairedWith}`,
         measurements: [
           { label: 'Amount', value: groupDigits(pool.balance) },
-          { label: 'Share of supply', value: `${pool.shareOfSupply}%` },
+          { label: 'Share of supply', value: knownShare(pool.shareOfSupply) },
         ],
         evidence: [{ kind: 'query', label: 'Pool record', url: pool.evidenceUrl }],
       })
@@ -151,6 +154,7 @@ export const otherLocations: Rule = {
 /** The current top ten hold notably more or less than they did 30 days ago. */
 export const holderShift: Rule = {
   id: 'holder-shift',
+  needsSupply: true,
   category: 'holders',
   title: 'The largest holders’ share changed in the last 30 days',
   run(input) {

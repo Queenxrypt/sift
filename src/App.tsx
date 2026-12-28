@@ -1,29 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { type AssetId, splitCanonical, validateAssetId } from '../shared/assetId.ts'
-import { isPublicKey } from '../shared/strkey.ts'
+import type { AssetId } from '../shared/assetId.ts'
 import { type LookupResult, lookUpAsset } from './api.ts'
 import { AccountNavigation, accountUrl } from './components/AccountLink.tsx'
 import { AccountPage } from './components/AccountPage.tsx'
 import { AssetForm } from './components/AssetForm.tsx'
 import { LookupFailure } from './components/LookupFailure.tsx'
 import { Report } from './components/Report.tsx'
-
-/** Reads ?asset=CODE:ISSUER so that a lookup can be linked to and reloaded. */
-function assetFromUrl(): AssetId | null {
-  const parts = splitCanonical(new URLSearchParams(location.search).get('asset') ?? '')
-  const result = parts && validateAssetId(parts.code, parts.issuer)
-  return result?.ok ? result.asset : null
-}
-
-/** Reads &account=G… so that an account investigation can be linked to. */
-function accountFromUrl(): string | null {
-  const account = new URLSearchParams(location.search).get('account') ?? ''
-  return isPublicKey(account) ? account : null
-}
+import { readLink } from './link.ts'
 
 export function App() {
-  const [asset, setAsset] = useState(assetFromUrl)
-  const [account, setAccount] = useState(accountFromUrl)
+  const [opened] = useState(() => readLink(location.search))
+  const [asset, setAsset] = useState(opened.asset)
+  const [account, setAccount] = useState(opened.account)
+  const [linkProblem, setLinkProblem] = useState(opened.problem)
   const [result, setResult] = useState<LookupResult | null>(null)
   /** Where the reader was in the report before opening an account. */
   const reportScroll = useRef(0)
@@ -39,7 +28,11 @@ export function App() {
   }, [asset])
 
   useEffect(() => {
-    const follow = () => setAccount(accountFromUrl())
+    const follow = () => {
+      const link = readLink(location.search)
+      setAccount(link.account)
+      setLinkProblem(link.problem)
+    }
     addEventListener('popstate', follow)
     return () => removeEventListener('popstate', follow)
   }, [])
@@ -52,9 +45,10 @@ export function App() {
   const openAccount = useCallback(
     (next: string) => {
       if (!asset) return
-      if (!accountFromUrl()) reportScroll.current = window.scrollY
+      if (!readLink(location.search).account) reportScroll.current = window.scrollY
       history.pushState(null, '', accountUrl(asset, next))
       setAccount(next)
+      setLinkProblem(null)
     },
     [asset],
   )
@@ -62,6 +56,7 @@ export function App() {
   function closeAccount() {
     if (asset) history.pushState(null, '', `?asset=${asset.code}:${asset.issuer}`)
     setAccount(null)
+    setLinkProblem(null)
   }
 
   const navigation = useMemo(() => (asset ? { asset, openAccount } : null), [asset, openAccount])
@@ -69,6 +64,7 @@ export function App() {
   function investigate(next: AssetId) {
     reportScroll.current = 0
     setAccount(null)
+    setLinkProblem(null)
     history.replaceState(null, '', `?asset=${next.code}:${next.issuer}`)
     setResult(null)
     setAsset({ ...next })
@@ -85,7 +81,13 @@ export function App() {
         <p className="lede">
           Enter a classic asset&rsquo;s code and issuer to check it against public Mainnet records.
         </p>
-        <AssetForm initial={asset} loading={loading} onSubmit={investigate} />
+        {linkProblem && (
+          <section className="failure" role="alert">
+            <h2>This link could not be opened as written</h2>
+            <p>{linkProblem}</p>
+          </section>
+        )}
+        <AssetForm initial={asset ?? opened.typed} loading={loading} onSubmit={investigate} />
         <div aria-live="polite" aria-busy={loading}>
           {loading && <p className="loading">Checking {asset.code} on Stellar Mainnet&hellip;</p>}
           {asset && result && !result.ok && (

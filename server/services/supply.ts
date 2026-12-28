@@ -56,16 +56,21 @@ export function analyseSupply(record: HorizonAsset): { supply: Supply; missing: 
     },
   ]
 
-  const total = sumAmounts(rows.flatMap((row) => row.amount ?? []))
+  const amounts = rows.flatMap((row) => row.amount ?? [])
+  const total = amounts.length > 0 ? sumAmounts(amounts) : null
+  // A sum with a part missing would make every share too high.
+  const denominator = amounts.length === rows.length ? total : null
   return {
     supply: {
       components: rows.map((row) => ({
         ...row,
-        share: row.amount === null ? null : percentOf(row.amount, total),
+        share: row.amount === null || denominator === null ? null : percentOf(row.amount, denominator),
       })),
       total,
-      calculation:
-        'Total is the exact sum of the balance locations listed. Each share is that location divided by this total, rounded to two decimal places.',
+      denominator,
+      calculation: denominator === null
+        ? 'Horizon did not return every balance location, so the full supply is unknown. Shares of supply cannot be calculated from the locations that were returned, as every share would be too high.'
+        : 'Total is the exact sum of the balance locations listed. Each share is that location divided by this total, rounded to two decimal places.',
     },
     missing: rows.filter((row) => row.amount === null).map((row) => row.sourceField),
   }

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { HorizonError, type HorizonGet } from '../../server/horizon/client.ts'
 import { createLimiter } from '../../server/horizon/limiter.ts'
 import type { HorizonAccount, HorizonEffect, HorizonOperation } from '../../server/horizon/types.ts'
+import { createActivity } from '../../server/services/account/activity.ts'
 import { createAccountJob } from '../../server/services/account/job.ts'
 import { describeProfile } from '../../server/services/account/profile.ts'
 import { balanceChanges, describeCall, describeChange, ledgerOf } from '../../server/services/account/records.ts'
@@ -357,4 +358,17 @@ test('groups a long period by month', async () => {
   assert.equal(activity.timeline.unit, 'month')
   assert.deepEqual(activity.timeline.periods.map((row) => row.period), ['2026-03', '2026-01'])
   assert.equal(ledgerOf(idOf(77)), 77)
+})
+
+test('tells a new trustline from a new limit by its effect', () => {
+  const activity = createActivity('ME', KEY)
+  const change = (n: number) => operation(n, { type: 'change_trust', trustor: 'ME', limit: '100', ...TEST })
+  activity.addOperations([change(3), change(2), change(1)], true)
+  activity.addEffects([
+    effect(3, 1, { type: 'trustline_updated', ...TEST }),
+    // Another asset's trustline does not count.
+    effect(2, 1, { type: 'trustline_created', ...TEST, asset_code: 'OTHER' }),
+    effect(1, 1, { type: 'trustline_created', ...TEST }),
+  ], true)
+  assert.deepEqual(activity.evidence().assetChanges.map((one) => one.created), [false, false, true])
 })

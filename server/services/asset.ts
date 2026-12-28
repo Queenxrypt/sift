@@ -1,7 +1,7 @@
 import type { AssetId } from '../../shared/assetId.ts'
 import type { ApiError, AssetReport, Coverage, IssuerInfo, Section } from '../../shared/report.ts'
 import { HorizonError, type HorizonGet, type HorizonResponse } from '../horizon/client.ts'
-import type { HorizonAccount, HorizonAsset, HorizonPage } from '../horizon/types.ts'
+import type { HorizonAccount, HorizonAsset } from '../horizon/types.ts'
 import { analyseSupply } from './supply.ts'
 
 export class LookupError extends Error {
@@ -41,11 +41,58 @@ function coverageFrom(
   }
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const absent = (value: unknown) => value === undefined || value === null
+
+function malformed(problem: string, response: HorizonResponse<unknown>) {
+  return new HorizonError('upstream', `Horizon answered, but ${problem}.`, response.url, response.retries)
+}
+
+/** Names the first field SIFT could misread. Fields left out are reported elsewhere. */
+function badAssetField(record: Record<string, unknown>): string | null {
+  const isAmount = (value: unknown) => typeof value === 'string' && /^\d+(\.\d{1,7})?$/.test(value)
+  const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0
+  const isFlag = (value: unknown) => typeof value === 'boolean'
+  if (typeof record.asset_type !== 'string') return 'asset_type'
+  if (!absent(record.contract_id) && typeof record.contract_id !== 'string') return 'contract_id'
+
+  const groups: [string, string[], (value: unknown) => boolean][] = [
+    ['balances', ['authorized', 'authorized_to_maintain_liabilities', 'unauthorized'], isAmount],
+    ['accounts', ['authorized', 'authorized_to_maintain_liabilities', 'unauthorized'], isCount],
+  ]
+  for (const [name, keys, valid] of groups) {
+    const group = record[name]
+    if (absent(group)) continue
+    if (!isObject(group)) return name
+    const bad = keys.find((key) => !absent(group[key]) && !valid(group[key]))
+    if (bad) return `${name}.${bad}`
+  }
+  const fields = (keys: string[], valid: (value: unknown) => boolean) => keys.find((key) => !absent(record[key]) && !valid(record[key]))
+  const bad =
+    fields(['claimable_balances_amount', 'liquidity_pools_amount', 'contracts_amount'], isAmount) ??
+    fields(['num_claimable_balances', 'num_liquidity_pools', 'num_contracts'], isCount)
+  if (bad) return bad
+
+  // A missing flag would otherwise be shown as "No".
+  const { flags } = record
+  if (absent(flags)) return null
+  if (!isObject(flags)) return 'flags'
+  const flag = ['auth_required', 'auth_revocable', 'auth_immutable', 'auth_clawback_enabled'].find((key) => !isFlag(flags[key]))
+  return flag ? `flags.${flag}` : null
+}
+
 async function getIssuer(get: HorizonGet, issuer: string): Promise<Section<IssuerInfo>> {
   const scope = `Issuer account ${issuer}`
   try {
     const response = await get<HorizonAccount>(`/accounts/${issuer}`)
     const { body } = response
+    const usable =
+      isObject(body) &&
+      (absent(body.home_domain) || typeof body.home_domain === 'string') &&
+      (absent(body.last_modified_time) || typeof body.last_modified_time === 'string') &&
+      (absent(body.last_modified_ledger) || typeof body.last_modified_ledger === 'number')
+    if (!usable) throw malformed('its record of the issuer account was not in the expected form', response)
     return {
       data: {
         homeDomain: body.home_domain || null,
@@ -89,14 +136,17 @@ async function getIssuer(get: HorizonGet, issuer: string): Promise<Section<Issue
 
 /** Reads one asset. Throws a LookupError when Horizon does not list it. */
 export async function getAssetRecord(get: HorizonGet, asset: AssetId) {
-  const response = await get<HorizonPage<HorizonAsset>>('/assets', {
+  const response = await get<unknown>('/assets', {
     asset_code: asset.code,
     asset_issuer: asset.issuer,
   })
   // Match exactly rather than trusting the filter: codes are case-sensitive.
-  const record = response.body._embedded.records.find(
-    (item) => item.asset_code === asset.code && item.asset_issuer === asset.issuer,
-  )
+  const embedded = isObject(response.body) ? response.body._embedded : null
+  const records = isObject(embedded) ? embedded.records : null
+  if (!Array.isArray(records) || !records.every(isObject)) {
+    throw malformed('its list of assets was missing or not in the expected form', response)
+  }
+  const record = records.find((item) => item.asset_code === asset.code && item.asset_issuer === asset.issuer)
   if (!record) {
     throw new LookupError({
       code: 'asset_not_found',
@@ -104,7 +154,9 @@ export async function getAssetRecord(get: HorizonGet, asset: AssetId) {
       evidenceUrl: response.url,
     })
   }
-  return { response, record }
+  const bad = badAssetField(record)
+  if (bad) throw malformed(`the asset record had a missing or unexpected value for ${bad}`, response)
+  return { response, record: record as unknown as HorizonAsset }
 }
 
 /** Validates a classic asset on Mainnet and builds the first report sections. */

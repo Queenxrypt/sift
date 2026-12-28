@@ -95,6 +95,10 @@ Horizon's `/trades` needs both assets of a pair, so SIFT first finds the pairs. 
    Horizon's own trade list for an account is not used, as it times out for busy ones.
 3. Each pair's latest trades are read one by one, up to 1,000. For busier pairs, totals come from
    `/trade_aggregations`, which covers all the history Horizon keeps.
+4. For those busier pairs, order-book trades are then read further back, to find accounts that were
+   matched repeatedly. One scan reads at most 300 extra pages. Pairs take turns, smallest first, and
+   the rest is read only if you choose "Read older trades". Older trades are added to running totals
+   and are not stored.
 
 How trades are classified:
 

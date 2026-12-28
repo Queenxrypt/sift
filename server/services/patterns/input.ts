@@ -6,7 +6,7 @@ import type { Supply } from '../../../shared/report.ts'
 import { parseAmount } from '../../../shared/decimal.ts'
 import { HORIZON_URL } from '../../horizon/client.ts'
 import type { ActivityEvidence } from '../account/activity.ts'
-import type { PairEvidence } from '../trading/job.ts'
+import type { OrderBookEvidence, PairEvidence } from '../trading/job.ts'
 
 export const RECENT_DAYS = 30
 
@@ -24,11 +24,14 @@ export interface PatternInput {
   supply: Supply
   holders: { data: HolderAnalysis; complete: boolean; readAt: string } | null
   trading: { pairs: PairEvidence[]; complete: boolean } | null
+  /** Order-book history of every pair, from the same scan. */
+  orderBook: OrderBookEvidence | null
   accounts: AccountEvidence[]
   accountsFailed: number
 }
 
-export const supplyOf = (input: PatternInput) => parseAmount(input.supply.total)
+/** Zero unless supply is complete. Rules that divide by it set `needsSupply`. */
+export const supplyOf = (input: PatternInput) => parseAmount(input.supply.denominator ?? '0')
 
 export const recentStart = (input: PatternInput) =>
   new Date(input.now.getTime() - RECENT_DAYS * 86_400_000).toISOString()

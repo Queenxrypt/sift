@@ -14,7 +14,7 @@ test('finds USDC with complete supply data', async () => {
   const report = await investigateAsset(get, { code: 'USDC', issuer })
   assert.equal(report.overview.data?.assetType, 'credit_alphanum4')
   assert.equal(report.supply.coverage.status, 'complete')
-  assert.ok(parseAmount(report.supply.data!.total) > 0n)
+  assert.ok(parseAmount(report.supply.data!.total!) > 0n)
   assert.ok(report.supply.coverage.latestLedger)
 })
 

@@ -9,7 +9,7 @@ import type { HorizonOperation } from '../../horizon/types.ts'
 import { createRunner, type StepResult } from '../../jobs/runner.ts'
 import { createAccountJob } from '../account/job.ts'
 import { SOURCE } from '../asset.ts'
-import type { PairEvidence } from '../trading/job.ts'
+import type { OrderBookEvidence, PairEvidence } from '../trading/job.ts'
 import { sharedContacts } from './accounts.ts'
 import { analysePatterns } from './engine.ts'
 import { type AccountEvidence, coversRecent, type PatternInput, recentStart } from './input.ts'
@@ -26,6 +26,7 @@ const ACCOUNTS_AT_ONCE = 6
 export interface TradingSource {
   state: 'running' | 'paused' | 'finished'
   evidence: () => PairEvidence[]
+  orderBook: () => OrderBookEvidence
   leaders: (byTrades: number, byVolume: number) => string[]
 }
 
@@ -52,9 +53,10 @@ const stateOf = (state: string | undefined): InputState =>
 export function createPatternJob(options: PatternOptions) {
   const { get, limiter, asset, supply, holders, trading, idleMs, now = new Date() } = options
   const holderData = holders.state === 'not_started' ? null : holders.section.data
-  const inputs = { holders: stateOf(holders.state), trading: stateOf(trading?.state) }
+  const inputs = { holders: stateOf(holders.state), trading: stateOf(trading?.state), orderBookPages: trading?.orderBook().pages ?? 0 }
   // Taken once, so that a scan still running cannot change results part-way.
   const pairs = trading?.evidence().map((pair) => ({ ...pair, trades: [...pair.trades], days: new Map(pair.days) })) ?? null
+  const orderBook = trading?.orderBook() ?? null
 
   const roles = new Map<string, string[]>()
   const addRole = (account: string, role: string) => roles.set(account, [...(roles.get(account) ?? []), role])
@@ -92,13 +94,16 @@ export function createPatternJob(options: PatternOptions) {
         ? { data: holderData, complete: holders.state === 'finished', readAt: holders.section.coverage.retrievedAt }
         : null,
     trading: pairs && { pairs, complete: inputs.trading === 'complete' },
+    orderBook,
     // Fixed order, as accounts finish in any order.
     accounts: [...roles.keys()].flatMap((account) => accounts.get(account) ?? []),
     accountsFailed: failed.size,
   })
 
   async function readAccount(account: string): Promise<StepResult> {
-    const job = createAccountJob({ get, limiter, asset, account, idleMs, verifyLargest: false })
+    // Nobody asks this inner job for progress, so its own idle pause would cut a
+    // long history short. It is limited by pages, and this job pauses when unwatched.
+    const job = createAccountJob({ get, limiter, asset, account, idleMs: Infinity, verifyLargest: false })
     job.start()
     await job.settled()
     const isHolder = roles.get(account)!.some((role) => role.startsWith('Holder'))
@@ -113,7 +118,9 @@ export function createPatternJob(options: PatternOptions) {
     track(section.coverage)
     // History already read stays useful if reading further back failed.
     if (job.state !== 'finished' && job.evidence().from === null) {
-      throw new HorizonError('timeout', 'An account history could not be read.', section.coverage.url, 0)
+      throw job.rateLimited
+        ? new HorizonError('rate_limited', 'Horizon is limiting requests, so account histories could not be read yet.', section.coverage.url, 0)
+        : new HorizonError('timeout', 'An account history could not be read.', section.coverage.url, 0)
     }
     accounts.set(account, { account, roles: roles.get(account)!, investigation: section.data!, activity: job.evidence() })
     return { healthy: true, done: true }

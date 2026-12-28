@@ -5,15 +5,21 @@ import type { JobAction } from '../api.ts'
 
 const PAUSE_TEXT: Record<PauseReason, string> = {
   user: 'Paused. Progress is kept while the SIFT server is running.',
-  idle: 'Paused because this report was not open. Progress has been kept.',
+  idle: 'Paused because this report was not open for five minutes. Progress has been kept, and resuming continues from there.',
   errors: 'Stopped because Horizon requests kept failing. Resuming continues from where it stopped.',
 }
 
-export function JobFailure({ error, onReconnect }: { error: ApiError; onReconnect: () => void }) {
+interface FailureProps {
+  error: ApiError
+  retrying: boolean
+  onReconnect: () => void
+}
+
+export function JobFailure({ error, retrying, onReconnect }: FailureProps) {
   return (
     <div className="scan" role="alert">
-      <p>{error.message}</p>
-      <button type="button" className="secondary" onClick={onReconnect}>Reconnect</button>
+      <p>{error.message}{retrying && ' Trying again automatically.'}</p>
+      <button type="button" className="secondary" onClick={onReconnect}>{retrying ? 'Try now' : 'Reconnect'}</button>
     </div>
   )
 }

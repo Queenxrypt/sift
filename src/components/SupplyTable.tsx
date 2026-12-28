@@ -3,6 +3,7 @@ import type { Supply } from '../../shared/report.ts'
 import { shareLabel } from '../format.ts'
 
 export function SupplyTable({ supply }: { supply: Supply }) {
+  const partial = supply.total !== null && supply.denominator === null
   return (
     <>
       <div className="table-scroll">
@@ -34,9 +35,9 @@ export function SupplyTable({ supply }: { supply: Supply }) {
           </tbody>
           <tfoot>
             <tr>
-              <th scope="row">Total across these locations</th>
-              <td className="number">{groupDigits(supply.total)}</td>
-              <td className="number">{/[1-9]/.test(supply.total) ? '100.00%' : 'n/a'}</td>
+              <th scope="row">{partial ? 'Total of the locations returned' : 'Total across these locations'}</th>
+              <td className="number">{supply.total === null ? 'Unavailable' : groupDigits(supply.total)}</td>
+              <td className="number">{/[1-9]/.test(supply.denominator ?? '') ? '100.00%' : 'n/a'}</td>
               <td className="number">n/a</td>
             </tr>
           </tfoot>

@@ -69,7 +69,7 @@ export interface AnalysisInput {
 
 export function analyseHolders(input: AnalysisInput): HolderAnalysis {
   const { accounts, pools, accountsComplete, latestSupply } = input
-  const supply = latestSupply.total
+  const supply = latestSupply.denominator
   const trustlines = trustlineTotals(latestSupply)
   const startTrustlines = trustlineTotals(input.startSupply)
   const component = (key: string) => latestSupply.components.find((row) => row.key === key)

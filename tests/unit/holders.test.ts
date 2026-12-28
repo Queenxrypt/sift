@@ -9,6 +9,7 @@ import type { HorizonAccount } from '../../server/horizon/types.ts'
 import { splitKeySpace } from '../../server/services/holders/ranges.ts'
 import { createScan, describeAccount } from '../../server/services/holders/scan.ts'
 import { createTally } from '../../server/services/holders/tally.ts'
+import { analyseHolders } from '../../server/services/holders/analysis.ts'
 import { analyseSupply } from '../../server/services/supply.ts'
 
 const asset = { code: 'TEST', issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN' }
@@ -339,4 +340,18 @@ test('a page that arrives after client retries slows the scan', async () => {
   const snapshot = scan.snapshot()
   assert.ok(snapshot.state === 'finished' && snapshot.section.coverage.retries === 1)
   assert.ok(limiter.limit < 4)
+})
+
+test('shares of supply are withheld when a supply location is missing', async () => {
+  const supply = { ...supplyOf('100.0000000', 1), denominator: null }
+  const tally = createTally<never>(50)
+  tally.add('100.0000000', () => ({ account: 'GA' }) as never)
+  const data = analyseHolders({
+    accounts: tally, pools: createTally<never>(50), accountsComplete: false, poolsComplete: true,
+    duplicatesSkipped: 0, startSupply: supply, latestSupply: supply,
+  })
+  assert.equal(data.denominators.supply, null)
+  assert.deepEqual([data.concentration[0]!.shareOfSupply, data.concentration[0]!.maxShareOfSupply, data.holders[0]!.shareOfSupply], [null, null, null])
+  // Trustline totals were all returned, so that share still stands.
+  assert.equal(data.concentration[0]!.shareOfTrustlines, '100.00')
 })

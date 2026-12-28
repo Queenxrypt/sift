@@ -25,8 +25,8 @@ export function useHolderScan(asset: AssetId, supply: Supply | null) {
 }
 
 export function Holders({ scan: source }: { scan: ReturnType<typeof useHolderScan> }) {
-  const { job: scan, error, busy, act, expected, requests } = source
-  const failure = error && <JobFailure error={error} onReconnect={() => act('read')} />
+  const { job: scan, error, busy, retrying, act, expected, requests } = source
+  const failure = error && <JobFailure error={error} retrying={retrying} onReconnect={() => act('read')} />
 
   if (!scan || scan.state === 'not_started') {
     return (

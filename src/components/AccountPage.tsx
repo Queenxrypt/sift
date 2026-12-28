@@ -18,8 +18,8 @@ interface Props {
 
 export function AccountPage({ asset, account, supply, onClose }: Props) {
   const heading = useRef<HTMLHeadingElement>(null)
-  const { job, error, busy, act } = useJob<AccountJob>('/api/account', asset, true, account)
-  const failure = error && <JobFailure error={error} onReconnect={() => act('read')} />
+  const { job, error, busy, retrying, act } = useJob<AccountJob>('/api/account', asset, true, account)
+  const failure = error && <JobFailure error={error} retrying={retrying} onReconnect={() => act('read')} />
 
   useEffect(() => {
     window.scrollTo(0, 0)

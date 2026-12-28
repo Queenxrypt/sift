@@ -5,6 +5,7 @@ import { createLimiter } from '../../server/horizon/limiter.ts'
 import type { HorizonTrade } from '../../server/horizon/types.ts'
 import { assetKeyOf, classifyTrade, counterpart, kindFromOperation } from '../../server/services/trading/classify.ts'
 import { createTradingJob } from '../../server/services/trading/job.ts'
+import { createDealings } from '../../server/services/trading/dealings.ts'
 import { createStats, thirtyDayStart } from '../../server/services/trading/stats.ts'
 
 const ISSUER = 'GAJMPX5NBOG6TQFPQGRABJEEB2YE7RFRLUKJDZAZGAD5GFX4J7TADAZ6'
@@ -20,6 +21,8 @@ const ref = (key: string) => {
     ? { asset_type: 'native' }
     : { asset_type: code.length > 4 ? 'credit_alphanum12' : 'credit_alphanum4', asset_code: code, asset_issuer: issuer }
 }
+
+const codeOf = (key: string) => key.split(':')[0]!
 
 interface TradeSpec {
   op: number
@@ -66,17 +69,21 @@ interface World {
   buying?: string[]
   pools?: string[]
   trades?: HorizonTrade[]
-  days?: { day: string; count: number; volume: string }[]
+  days?: { day: string; count: number; volume: string; counter?: string }[]
   effects?: Record<string, { paging_token: string }[]>
   operations?: Record<string, string>
   fail?: (path: string, params: Record<string, string>) => boolean
   missing?: (path: string, params: Record<string, string>) => boolean
+  /** Runs before each request. */
+  before?: (path: string, params: Record<string, string>) => void
 }
 
-function harness(world: World) {
+function harness(world: World, options: { olderPages?: number } = {}) {
   const requested: string[] = []
+  const older: string[] = []
   const get: HorizonGet = async (path, params = {}) => {
     requested.push(path)
+    world.before?.(path, params)
     if (world.fail?.(path, params)) throw new HorizonError('upstream', 'Horizon returned HTTP 503.', path, 2)
     if (world.missing?.(path, params)) throw new HorizonError('not_found', 'Horizon has no such record.', path, 0)
     const limit = Number(params.limit)
@@ -102,16 +109,19 @@ function harness(world: World) {
       assert.equal(params.base_asset_code, 'TEST')
       assert.equal(params.order, 'desc')
       const key = assetKeyOf({ asset_type: params.counter_asset_type!, asset_code: params.counter_asset_code, asset_issuer: params.counter_asset_issuer })
+      if (params.trade_type) older.push(codeOf(key))
       const before = params.cursor ? Number(params.cursor.split('-')[0]) : Infinity
       const matches = (world.trades ?? [])
         .filter((item) => assetKeyOf({ asset_type: item.counter_asset_type, asset_code: item.counter_asset_code, asset_issuer: item.counter_asset_issuer }) === key)
         .filter((item) => Number(item.id.split('-')[0]) < before)
+        .filter((item) => !params.trade_type || item.trade_type === params.trade_type)
         .toSorted((a, b) => Number(b.id.split('-')[0]) - Number(a.id.split('-')[0]))
       body = list(matches.slice(0, limit))
     } else if (root === 'trade_aggregations') {
       const before = params.end_time ? Number(params.end_time) : Infinity
       body = list(
         (world.days ?? [])
+          .filter((row) => !row.counter || row.counter === params.counter_asset_code)
           .map((row) => ({ timestamp: String(Date.parse(row.day)), trade_count: String(row.count), base_volume: row.volume, counter_volume: '1' }))
           .filter((row) => Number(row.timestamp) < before)
           .toSorted((a, b) => Number(b.timestamp) - Number(a.timestamp))
@@ -125,8 +135,8 @@ function harness(world: World) {
     else assert.fail(path)
     return { body: body as never, url: path, retries: 0, retrievedAt: NOW.toISOString(), latestLedger: 9 }
   }
-  const job = createTradingJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, now: NOW })
-  return { job, requested }
+  const job = createTradingJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, now: NOW, ...options })
+  return { job, get, requested, older }
 }
 
 async function run(world: World) {
@@ -347,4 +357,206 @@ test('stats track the first and last day whatever the order', () => {
   stats.add('2026-12-05', 1, 1n, 1n)
   stats.add('2026-10-01', 2, 1n, 1n)
   assert.deepEqual([stats.firstDay, stats.lastDay, stats.trades30d], ['2026-10-01', '2026-12-05', 1])
+})
+
+// Older order-book history, read after the latest 1,000 trades of each pair.
+
+/** Pool trades that push everything before them out of the latest 1,000. */
+const cover = (counter: string, from = 100_000, length = 1_000) =>
+  Array.from({ length }, (_, i) => trade({ op: from + i, counter, pool: true }))
+/** A and B matched in turn, so each sells as often as it buys. */
+const twoWay = (counter: string, from: number, length: number, a = 'A', b = 'B', day = '2026-02-01') =>
+  Array.from({ length }, (_, i) => trade({ op: from + i, counter, day, taker: i % 2 ? a : b, maker: i % 2 ? b : a }))
+const settle = async (world: World) => {
+  const made = harness(world)
+  made.job.start()
+  await made.job.settled()
+  return { ...made, book: () => made.job.orderBook(), data: () => made.job.snapshot().section.data! }
+}
+
+test('finds a two-way pair hidden behind 1,000 newer pool trades', async () => {
+  const { book, data, older } = await settle({ pools: ['native'], trades: [...cover('native'), ...twoWay('native', 1, 12)] })
+  const [match] = book().matches
+  assert.deepEqual([match!.first, match!.second, match!.out.trades, match!.back.trades], ['A', 'B', 6, 6])
+  assert.deepEqual([match!.complete, book().unread.length, book().trades], [true, 0, 12])
+  // The trade type comes from looking up a few of its operations.
+  assert.deepEqual(match!.sampled, ['book_path', 'book_path', 'book_path'])
+  assert.equal(older.length, 1)
+  // The latest-1,000 analysis is unchanged by the older trades.
+  assert.deepEqual([data().detail.trades, data().largest.length, data().accounts.map((row) => row.account)], [1_000, 5, ['TAKER']])
+  assert.equal(data().pairs[0]!.detail.complete, false)
+})
+
+test('no trade is counted twice or skipped where the two reads meet', async () => {
+  // Order-book trades on both sides of the boundary, across several older pages.
+  const trades = [...cover('native', 100_000, 990), ...twoWay('native', 1, 650)]
+  const { book } = await settle({ pools: ['native'], trades })
+  const [match] = book().matches
+  assert.deepEqual([book().trades, match!.out.trades + match!.back.trades], [650, 650])
+  assert.equal(match!.from.operation, '1')
+  // Exactly 1,000 trades: one empty page confirms that nothing is older.
+  const edge = await settle({ pools: ['native'], trades: twoWay('native', 1, 1_000) })
+  assert.deepEqual([edge.book().trades, edge.book().unread.length, edge.older.length], [1_000, 0, 1])
+})
+
+test('failures, malformed pages, pauses and resumes keep the count exact', async () => {
+  const trades = [...cover('native'), ...twoWay('native', 1, 850)]
+  let calls = 0
+  let pauseAt = 0
+  const made = harness({
+    pools: ['native'],
+    trades,
+    before(_, params) {
+      if (!params.trade_type) return
+      calls++
+      if (calls === pauseAt) made.job.pause()
+      if (calls === 2) throw new HorizonError('timeout', 'No answer.', '/trades', 2)
+      // Fails part-way through a page: nothing on that page may be counted yet.
+      if (calls === 3) trades.find((one) => one.id === '500-0')!.base_amount = 'broken'
+      if (calls === 4) trades.find((one) => one.id === '500-0')!.base_amount = '1.0000000'
+    },
+  })
+  pauseAt = 5
+  made.job.start()
+  await made.job.settled()
+  assert.equal(made.job.state, 'paused')
+  // The page in flight when the pause arrived is kept, not read again.
+  const paused = made.job.orderBook()
+  assert.ok(paused.trades > 0 && paused.trades < 850)
+  assert.equal(paused.unread.length, 1)
+  made.job.start()
+  await made.job.settled()
+  const book = made.job.orderBook()
+  assert.equal(made.job.state, 'finished')
+  assert.deepEqual([book.trades, book.matches[0]!.out.trades, book.matches[0]!.back.trades, book.unread.length], [850, 425, 425, 0])
+})
+
+test('a rate limit pauses the older read, and resuming completes it', async () => {
+  let limited = true
+  const { job, book } = await settle({
+    pools: ['native'],
+    trades: [...cover('native'), ...twoWay('native', 1, 450)],
+    before(_, params) {
+      if (limited && params.trade_type) throw new HorizonError('rate_limited', 'Wait.', '/trades', 0)
+    },
+  })
+  assert.equal(job.state, 'paused')
+  limited = false
+  job.start()
+  await job.settled()
+  assert.deepEqual([job.state, book().trades, book().unread.length], ['finished', 450, 0])
+})
+
+test('a pair whose older trades cannot be read stays partial, and can be tried again', async () => {
+  let down = true
+  const { job, book, data } = await settle({
+    pools: ['native', EURC],
+    trades: [...cover('native'), ...twoWay('native', 1, 20), ...cover(EURC), ...twoWay(EURC, 1, 20, 'C', 'D')],
+    fail: (_, params) => down && Boolean(params.trade_type) && params.counter_asset_code === 'EURC',
+  })
+  assert.equal(job.state, 'finished')
+  assert.deepEqual(book().unread.map((one) => one.code), ['EURC'])
+  assert.deepEqual(book().matches.map((one) => one.first), ['A'])
+  assert.match(job.snapshot().section.coverage.errors.join(' '), /1 pair/)
+  // Failed pages are not taken from the budget.
+  assert.equal(data().orderBook.pages, 1)
+  down = false
+  job.readOlder()
+  await job.settled()
+  assert.deepEqual([book().unread.length, book().matches.length], [0, 2])
+})
+
+test('the page budget is a maximum, shared so that small pairs finish', async () => {
+  const world = {
+    pools: ['native', EURC, LONG],
+    trades: [
+      ...cover('native', 1_000_000), ...twoWay('native', 1, 1_300),
+      ...cover(EURC, 1_000_000), ...twoWay(EURC, 1, 250, 'C', 'D'),
+      ...cover(LONG, 1_000_000), ...twoWay(LONG, 1, 30, 'E', 'F'),
+    ],
+  }
+  const made = harness(world, { olderPages: 5 })
+  made.job.start()
+  await made.job.settled()
+  const count = (code: string) => made.older.filter((one) => one === code).length
+  assert.equal(made.older.length, 5)
+  // One page for the smallest, two for the next, and the rest for the largest.
+  assert.deepEqual([count('LONGCODE'), count('EURC'), count('native')], [1, 2, 2])
+  assert.deepEqual(made.job.orderBook().unread.map((one) => one.code), ['XLM'])
+  const first = made.job.snapshot().section
+  assert.deepEqual([first.data!.orderBook.pages, first.data!.orderBook.pairsComplete], [5, 2])
+  assert.match(first.coverage.resourceLimits.join(' '), /older order-book trades/)
+
+  // "Read older trades" carries on from the saved place with a new budget.
+  made.job.readOlder()
+  await made.job.settled()
+  assert.equal(made.older.length, 10)
+  assert.equal(made.job.orderBook().trades, 1_300 + 250 + 30)
+  assert.equal(made.job.orderBook().unread.length, 0)
+  // Nothing is left, so another request does nothing.
+  made.job.readOlder()
+  await made.job.settled()
+  assert.equal(made.older.length, 10)
+})
+
+test('the pair with fewest trades is read first', async () => {
+  const day = (counter: string, count: number) => ({ day: '2026-12-01', count, volume: '1', counter })
+  const made = harness({
+    pools: [EURC, LONG],
+    trades: [...cover(EURC), ...twoWay(EURC, 1, 20), ...cover(LONG), ...twoWay(LONG, 1, 20)],
+    days: [day('EURC', 90_000), day('LONGCODE', 1_020)],
+  }, { olderPages: 1 })
+  made.job.start()
+  await made.job.settled()
+  assert.deepEqual(made.older, ['LONGCODE'])
+})
+
+test('older history is read for every truncated pair, not only the 20 busiest', async () => {
+  const keys = Array.from({ length: 24 }, (_, i) => `C${i}:${ISSUER}`)
+  const { book, older } = await settle({ pools: keys, trades: keys.flatMap((key, i) => [...cover(key), ...twoWay(key, 1, 10, `A${i}`, `B${i}`)]) })
+  assert.equal(new Set(older).size, 24)
+  assert.equal(book().matches.length, 24)
+})
+
+test('a full page that brings nothing new is not mistaken for progress', async () => {
+  const stuck = Array.from({ length: 200 }, (_, i) => trade({ op: 200_000 + i, counter: 'native' }))
+  const { get, requested } = harness({ pools: ['native'], trades: [...cover('native')] })
+  const job = createTradingJob({
+    limiter: createLimiter({ cooldownMs: 0 }), asset, now: NOW,
+    get: async <T>(path: string, params: Record<string, string> = {}) => {
+      const reply = await get<T>(path, params)
+      return params.trade_type ? { ...reply, body: { _embedded: { records: stuck } } as T } : reply
+    },
+  })
+  job.start()
+  await job.settled()
+  assert.equal(job.state, 'finished')
+  assert.deepEqual([job.orderBook().unread.length, job.orderBook().trades], [1, 0])
+  assert.ok(requested.length < 30)
+})
+
+test('running totals match a calculation from every trade', () => {
+  let seed = 7
+  const random = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below
+  const rows = Array.from({ length: 5_000 }, (_, i) => ({
+    seller: `G${random(6)}`, buyer: `G${random(6)}`, amount: BigInt(random(1_000) + 1), operation: String(9_000 - i), at: new Date(1e12 - i * 1e6).toISOString(),
+  }))
+  const dealings = createDealings()
+  for (const row of rows) dealings.add(row.seller, row.buyer, row.amount, row.operation, row.at)
+  let found = 0
+  for (let a = 0; a < 6; a++) for (let b = a + 1; b < 6; b++) {
+    const out = rows.filter((row) => row.seller === `G${a}` && row.buyer === `G${b}`)
+    const back = rows.filter((row) => row.seller === `G${b}` && row.buyer === `G${a}`)
+    const sum = (list: typeof rows) => list.reduce((total, row) => total + row.amount, 0n)
+    const net = sum(out) > sum(back) ? sum(out) - sum(back) : sum(back) - sum(out)
+    const match = dealings.matches().find((one) => one.first === `G${a}` && one.second === `G${b}`)
+    assert.equal(Boolean(match), net * 5n <= sum(out) + sum(back))
+    if (!match) continue
+    found++
+    assert.deepEqual([match.out.trades, match.back.trades, match.out.volume, match.back.volume, match.net], [out.length, back.length, sum(out), sum(back), net])
+    assert.deepEqual([match.out.latest.operation, match.back.latest.operation], [out[0]!.operation, back[0]!.operation])
+    const all = rows.filter((row) => out.includes(row) || back.includes(row))
+    assert.deepEqual([match.from.operation, match.to], [all.at(-1)!.operation, all[0]!.at])
+  }
+  assert.ok(found > 0)
 })

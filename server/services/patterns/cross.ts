@@ -1,7 +1,8 @@
 import { groupDigits, parseAmount } from '../../../shared/decimal.ts'
 import type { Evidence, Finding, FindingCategory } from '../../../shared/patterns.ts'
 import { accountEvidence, day, operationEvidence, supplyOf } from './input.ts'
-import { amount, big, found, none, notChecked, number, type Rule, times } from './rule.ts'
+import { amount, big, found, knownShare, none, notChecked, number, type Rule, times } from './rule.ts'
+import { unreadTrades } from './trading.ts'
 
 const HOLDER_RANKS = 50
 const TRADER_RANKS = 10
@@ -12,6 +13,7 @@ const MIN_HOLDING = 1_000n
 /** Large holders that are also among the most active traders. */
 export const holdersWhoTrade: Rule = {
   id: 'holders-who-trade',
+  needsSupply: true,
   category: 'cross',
   title: 'Large holders that also trade actively',
   run(input) {
@@ -34,6 +36,8 @@ export const holdersWhoTrade: Rule = {
     const both = input.holders.data.holders.slice(0, HOLDER_RANKS).flatMap((holder, index) => (active.has(holder.account) && parseAmount(holder.balance) * MIN_HOLDING >= supplyOf(input) ? [{ holder, rank: index + 1, ...counts.get(holder.account)! }] : []))
     const complete = input.holders.complete && input.trading.complete
     if (both.length === 0) {
+      const unread = unreadTrades(input.trading.pairs)
+      if (complete && unread) return notChecked(`No match in the trades read, but ${unread}.`)
       return complete ? none('None of the 50 largest accounts with at least 0.1% of supply is among the ten most active traders, by trades or volume.') : notChecked('A scan did not finish.')
     }
     return found({
@@ -44,7 +48,7 @@ export const holdersWhoTrade: Rule = {
         text: `Holder ${rank}`,
         measurements: [
           { label: 'Balance', value: groupDigits(holder.balance) },
-          { label: 'Share of supply', value: `${holder.shareOfSupply ?? 'n/a'}%` },
+          { label: 'Share of supply', value: knownShare(holder.shareOfSupply) },
           { label: 'Trades read', value: number(trades) },
           { label: 'Volume read', value: amount(volume) },
         ],

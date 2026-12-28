@@ -1,7 +1,7 @@
 import { parseAmount } from '../../../shared/decimal.ts'
 import type { Evidence, FindingItem } from '../../../shared/patterns.ts'
 import { type AccountEvidence, accountEvidence, coversRecent, day, minute, operationEvidence, type PatternInput, RECENT_DAYS, recentStart, supplyOf } from './input.ts'
-import { amount, big, found, none, notChecked, number, type Rule, share, signed, times } from './rule.ts'
+import { amount, big, found, none, notChecked, number, type Outcome, type Rule, share, signed, times } from './rule.ts'
 
 const HOUR = 3_600_000
 const REPEATS = 5
@@ -27,23 +27,38 @@ const NO_ACCOUNTS = 'No account histories could be read.'
 /** Shared wording for rules that use the account histories. */
 function scope(input: PatternInput) {
   const partial = input.accounts.filter((entry) => !entry.activity.reachedStart).length
+  // Reaching the start of Horizon's history covers a whole life only if the
+  // account's creation is in it.
+  const older = input.accounts.filter((entry) => entry.activity.reachedStart && !entry.investigation.creation).length
+  const start = input.accounts.find((entry) => entry.investigation.historyStart)?.investigation.historyStart
+  const limit = `Horizon’s history starts on ${start ?? 'a date it did not return'}`
+  const unread = [
+    ...(partial > 0 ? [`${times(partial, 'account')} ${partial === 1 ? 'has' : 'have'} older activity that was not read`] : []),
+    ...(input.accountsFailed > 0 ? [`${times(input.accountsFailed, 'account')} could not be read`] : []),
+  ]
   const dates = input.accounts.flatMap((entry) => (entry.activity.from ? [entry.activity.from, entry.activity.to!] : [])).sort()
   return {
-    complete: partial === 0 && input.accountsFailed === 0,
+    /** How far figures that older records can only raise are supported. */
+    support:
+      unread.length > 0
+        ? { strength: 'moderate' as const, strengthReason: 'These records were read directly. Older ones may add more.' }
+        : older > 0
+          ? { strength: 'moderate' as const, strengthReason: `Everything Horizon keeps for these accounts was read. ${limit}, and ${times(older, 'account')} may be older.` }
+          : { strength: 'strong' as const, strengthReason: 'Every account examined was read from its creation.' },
+    /** A negative result, which is definite only for records that were read. */
+    nothing: (detail: string): Outcome =>
+      unread.length > 0
+        ? notChecked(`Nothing found in the records read, but ${unread.join(' and ')}.`)
+        : none(older > 0 ? `${detail} ${limit}, so earlier activity is not covered.` : detail),
     period: dates.length > 0 ? `${day(dates[0]!)} to ${day(dates.at(-1)!)}. Each account covers its own latest activity.` : 'No activity.',
     limitations: [
       `Covers ${times(input.accounts.length, 'account')} chosen from the largest holders, most active traders, the issuer and their shared contacts. Horizon has no reliable list of every transfer of an asset.`,
       ...(partial > 0 ? [`${times(partial, 'account')} had older activity that was not read.`] : []),
+      ...(older > 0 ? [`${limit}. ${times(older, 'account')} had no creation record in it, so earlier activity may exist that Horizon no longer keeps.`] : []),
       ...(input.accountsFailed > 0 ? [`${times(input.accountsFailed, 'account')} could not be read.`] : []),
     ],
   }
 }
-
-/** Figures that older records can only raise. */
-const minimum = (complete: boolean) =>
-  complete
-    ? { strength: 'strong' as const, strengthReason: 'The full history of every account examined was read.' }
-    : { strength: 'moderate' as const, strengthReason: 'These records were read directly. Older ones may add more.' }
 
 /** Each direct transfer once, although both of its accounts may have been read. */
 function uniqueTransfers(input: PatternInput) {
@@ -61,14 +76,15 @@ function uniqueTransfers(input: PatternInput) {
 
 export const largeTransfers: Rule = {
   id: 'large-transfers',
+  needsSupply: true,
   category: 'transfers',
   title: 'Transfers of at least 1% of supply',
   run(input) {
     if (input.accounts.length === 0) return notChecked(NO_ACCOUNTS)
-    const { complete, period, limitations } = scope(input)
+    const { support, nothing, period, limitations } = scope(input)
     const supply = supplyOf(input)
     const large = uniqueTransfers(input).filter((row) => reaches(row.amount, supply, ONE_PERCENT))
-    if (large.length === 0) return none('No single transfer in the histories read reached 1% of supply.')
+    if (large.length === 0) return nothing('No single transfer in the histories read reached 1% of supply.')
     large.sort((a, b) => big(a.amount, b.amount) || (a.operation < b.operation ? -1 : 1))
     const { issuer } = input.asset
     return found({
@@ -86,7 +102,7 @@ export const largeTransfers: Rule = {
       period,
       method: 'Compare each direct transfer with today’s total supply. Triggers at 1% or more. Trades and conversions are left out.',
       thresholdReason: 'At 1%, a hundred such transfers would move the whole supply.',
-      ...minimum(complete),
+      ...support,
       limitations: [...limitations, 'Supply may have been different when a transfer took place.'],
     })
   },
@@ -98,10 +114,10 @@ export const repeatedTransfers: Rule = {
   title: 'The same amount sent repeatedly between two accounts',
   run(input) {
     if (input.accounts.length === 0) return notChecked(NO_ACCOUNTS)
-    const { complete, period, limitations } = scope(input)
+    const { support, nothing, period, limitations } = scope(input)
     const groups = Map.groupBy(uniqueTransfers(input), (row) => `${row.from} ${row.to} ${row.amount}`)
     const repeated = [...groups.values()].filter((rows) => rows.length >= REPEATS)
-    if (repeated.length === 0) return none('No amount was sent five or more times between the same two accounts.')
+    if (repeated.length === 0) return nothing('No amount was sent five or more times between the same two accounts in the histories read.')
     repeated.sort((a, b) => big(a[0]!.amount * BigInt(a.length), b[0]!.amount * BigInt(b.length)) || b.length - a.length)
     return found({
       observed: `${times(repeated.length, 'set')} of identical transfers repeated five or more times.`,
@@ -122,7 +138,7 @@ export const repeatedTransfers: Rule = {
       period,
       method: 'Group direct transfers by sender, recipient and exact amount. Triggers at five or more. Largest total first.',
       thresholdReason: 'Amounts have seven decimal places, so five exact matches are unlikely to be chance except for round numbers.',
-      ...minimum(complete),
+      ...support,
       limitations,
     })
   },
@@ -161,11 +177,12 @@ export function findPassThroughs(rows: Row[], least: bigint): PassThrough[] {
 
 export const rapidMovement: Rule = {
   id: 'rapid-movement',
+  needsSupply: true,
   category: 'transfers',
   title: 'Funds passed on within an hour',
   run(input) {
     if (input.accounts.length === 0) return notChecked(NO_ACCOUNTS)
-    const { complete, period, limitations } = scope(input)
+    const { support, nothing, period, limitations } = scope(input)
     const supply = supplyOf(input)
     const least = supply / HUNDREDTH_PERCENT || 1n
     const accounts = input.accounts
@@ -175,7 +192,7 @@ export const rapidMovement: Rule = {
       .filter(({ matches }) => matches.length > 0)
       .map((item) => ({ ...item, total: item.matches.reduce((sum, match) => sum + match.forwarded, 0n) }))
       .sort((a, b) => big(a.total, b.total))
-    if (accounts.length === 0) return none('No account examined received 0.01% of supply or more and sent 90% of it on within an hour.')
+    if (accounts.length === 0) return nothing('No account examined received 0.01% of supply or more and sent 90% of it on within an hour.')
     return found({
       observed: `${times(accounts.length, 'account')} received ${input.asset.code} and sent at least 90% of the amount on within an hour.`,
       interpretation: 'These accounts act as a step on a route more than as a place to hold. Exchange deposits, payment processors and bridges work this way.',
@@ -201,7 +218,7 @@ export const rapidMovement: Rule = {
       period,
       method: 'For each receipt of at least 0.01% of supply, add what the account sent in the next hour. Each unit sent is matched once. Triggers at 90% or more.',
       thresholdReason: 'Ninety percent allows for fees and small remainders. One hour separates passing on from ordinary spending. The minimum leaves out trivial amounts.',
-      ...minimum(complete),
+      ...support,
       limitations: [...limitations, 'Units of an asset are interchangeable, so this matches amounts and timing, not particular tokens.'],
     })
   },
@@ -213,10 +230,10 @@ export const repeatedInteractions: Rule = {
   title: 'Accounts that transfer to each other often',
   run(input) {
     if (input.accounts.length === 0) return notChecked(NO_ACCOUNTS)
-    const { complete, period, limitations } = scope(input)
+    const { support, nothing, period, limitations } = scope(input)
     const groups = Map.groupBy(uniqueTransfers(input), (row) => [row.from, row.to].sort().join(' '))
     const frequent = [...groups].filter(([, rows]) => rows.length >= INTERACTIONS)
-    if (frequent.length === 0) return none('No two accounts had ten or more direct transfers.')
+    if (frequent.length === 0) return nothing('No two accounts had ten or more direct transfers in the histories read.')
     frequent.sort(([a, x], [b, y]) => y.length - x.length || (a < b ? -1 : 1))
     return found({
       observed: `${times(frequent.length, 'pair')} of accounts had ten or more direct transfers of ${input.asset.code}.`,
@@ -239,7 +256,7 @@ export const repeatedInteractions: Rule = {
       period,
       method: 'Count direct transfers of the asset between each two addresses. Triggers at ten or more. Trades are left out, as the network matches those.',
       thresholdReason: 'Ten is double the level for identical transfers, because here the amounts may differ.',
-      ...minimum(complete),
+      ...support,
       limitations,
     })
   },
@@ -247,6 +264,7 @@ export const repeatedInteractions: Rule = {
 
 export const largeFlows: Rule = {
   id: 'large-flows',
+  needsSupply: true,
   category: 'transfers',
   title: 'Large inflows or outflows in the last 30 days',
   run(input) {
@@ -262,7 +280,8 @@ export const largeFlows: Rule = {
     const large = rows.filter((row) => reaches(row.received, supply, ONE_PERCENT) || reaches(row.sent, supply, ONE_PERCENT))
     const uncovered = rows.filter((row) => !row.covered).length
     if (large.length === 0) {
-      return uncovered === 0 ? none('No account examined received or sent 1% of supply in 30 days.') : notChecked(`None found, but ${times(uncovered, 'account')} could not be read back 30 days.`)
+      const missing = uncovered + input.accountsFailed
+      return missing === 0 ? none('No account examined received or sent 1% of supply in 30 days.') : notChecked(`None found, but ${times(missing, 'account')} could not be read back 30 days.`)
     }
     large.sort((a, b) => big(a.received + a.sent, b.received + b.sent))
     const covered = large.every((row) => row.covered)
@@ -298,7 +317,7 @@ export const manyCounterparties: Rule = {
   title: 'Accounts that deal with many others',
   run(input) {
     if (input.accounts.length === 0) return notChecked(NO_ACCOUNTS)
-    const { complete, period, limitations } = scope(input)
+    const { support, nothing, period, limitations } = scope(input)
     const wide = input.accounts.flatMap((entry) => {
       const rows = entry.activity.transfers.filter(isDirect)
       const from = new Set(rows.filter((row) => row.direction === 'in').map((row) => row.counterparty))
@@ -306,7 +325,7 @@ export const manyCounterparties: Rule = {
       const all = new Set([...from, ...to])
       return all.size >= PARTIES ? [{ entry, rows, from, to, all }] : []
     })
-    if (wide.length === 0) return none('No account examined had direct transfers with 50 or more others.')
+    if (wide.length === 0) return nothing('No account examined had direct transfers with 50 or more others.')
     wide.sort((a, b) => b.all.size - a.all.size)
     return found({
       observed: `${times(wide.length, 'account')} had direct transfers of ${input.asset.code} with 50 or more other addresses.`,
@@ -325,7 +344,7 @@ export const manyCounterparties: Rule = {
       period,
       method: 'Count the different addresses each account sent the asset to or received it from directly. Triggers at 50 or more.',
       thresholdReason: 'Fifty separate counterparties is more than personal use normally needs. It marks a service, not wrongdoing.',
-      ...minimum(complete),
+      ...support,
       limitations,
     })
   },
@@ -333,6 +352,7 @@ export const manyCounterparties: Rule = {
 
 export const balanceChanges: Rule = {
   id: 'balance-changes',
+  needsSupply: true,
   category: 'accounts',
   title: 'Balances that at least doubled or halved in 30 days',
   run(input) {
@@ -350,7 +370,11 @@ export const balanceChanges: Rule = {
       const jumped = now >= before * 2n || now * 2n <= before
       return before >= 0n && reaches(size, supply, TENTH_PERCENT) && jumped ? [{ entry, now, before, change, size }] : []
     })
-    if (changed.length === 0) return none(`None of ${times(tested.length, 'account')} doubled or halved with a change of 0.1% of supply or more.`)
+    if (changed.length === 0) {
+      const detail = `None of ${times(tested.length, 'account')} doubled or halved with a change of 0.1% of supply or more.`
+      const missing = input.accountsFailed + input.accounts.filter((entry) => entry.account !== input.asset.issuer && !coversRecent(entry, start)).length
+      return missing === 0 ? none(detail) : notChecked(`${detail} Another ${times(missing, 'account')} could not be read back 30 days.`)
+    }
     changed.sort((a, b) => big(a.size, b.size))
     return found({
       observed: `${times(changed.length, 'account')} at least doubled or halved ${changed.length === 1 ? 'its' : 'their'} ${input.asset.code} balance, by 0.1% of supply or more.`,
@@ -386,21 +410,19 @@ export const trustlineChanges: Rule = {
   title: 'Trustline and authorization changes',
   run(input) {
     if (input.accounts.length === 0) return notChecked(NO_ACCOUNTS)
-    const { complete, period, limitations } = scope(input)
+    const { support, nothing, period, limitations } = scope(input)
     const supply = supplyOf(input)
     const start = recentStart(input)
     const items: FindingItem[] = []
     for (const { account, activity, investigation } of input.accounts) {
       const lines = activity.assetChanges.filter((change) => change.type === 'change_trust' && change.holder === account)
       const balance = parseAmount(investigation.profile?.assetBalance?.balance ?? '0')
-      // Horizon records the same operation for a new line and a new limit. It is
-      // new if nothing touched the asset earlier in a history read to its start.
+      // A new line and a new limit are the same operation, so its effect decides.
       const first = lines.at(-1)
-      const earlier = first && activity.transfers.some((row) => row.at < first.at)
-      if (first && activity.reachedStart && !earlier && first.at >= start && reaches(balance, supply, TENTH_PERCENT)) {
+      if (first?.created && activity.reachedStart && first.at >= start && reaches(balance, supply, TENTH_PERCENT)) {
         items.push({
           accounts: [account],
-          text: `First trustline opened ${minute(first.at)}, and already a large holder`,
+          text: `${investigation.creation ? 'First trustline' : 'Trustline'} opened ${minute(first.at)}, and already a large holder`,
           measurements: [
             { label: 'Balance now', value: amount(balance) },
             { label: 'Share of supply', value: share(balance, supply) },
@@ -435,16 +457,18 @@ export const trustlineChanges: Rule = {
         evidence: changes.slice(0, 3).map((change) => operationEvidence(change.operation, `${day(change.at)}, ${short(change.holder)}`)),
       })
     }
-    if (items.length === 0) return none('No new large holder, repeated closing, clawback or authorization change was found.')
+    const noSupply = input.supply.denominator === null ? ['Supply figures were missing or incomplete, so new large holders could not be recognised.'] : []
+    if (items.length === 0 && noSupply[0]) return notChecked(noSupply[0])
+    if (items.length === 0) return nothing('No new large holder, repeated closing, clawback or authorization change was found.')
     return found({
       observed: `${times(items.length, 'notable change')} to who can hold ${input.asset.code} or how.`,
       interpretation: 'These show who has just become able to hold the asset, or where the issuer used its controls. Regulated assets approve holders as routine.',
       items,
       period,
-      method: 'Reports a first trustline opened within 30 days that now holds at least 0.1% of supply, a trustline closed twice or more, and any clawback or authorization change by the issuer.',
+      method: 'Reports a trustline opened within 30 days, with none earlier in the records, that now holds at least 0.1% of supply, a trustline closed twice or more, and any clawback or authorization change by the issuer.',
       thresholdReason: 'Issuer controls are always reported because they override holders. The other levels leave out routine wallet housekeeping.',
-      ...minimum(complete),
-      limitations,
+      ...support,
+      limitations: [...limitations, ...noSupply],
     })
   },
 }
@@ -455,7 +479,7 @@ export const accountLinks: Rule = {
   title: 'Links between the accounts examined',
   run(input) {
     if (input.accounts.length < 2) return notChecked('Needs at least two account histories.')
-    const { complete, period, limitations } = scope(input)
+    const { support, nothing, period, limitations } = scope(input)
     const { issuer } = input.asset
     const roles = new Map(input.accounts.map((entry) => [entry.account, entry.roles.join(', ')]))
     const transfers = uniqueTransfers(input)
@@ -502,7 +526,7 @@ export const accountLinks: Rule = {
       })
     }
 
-    if (items.length === 0) return none('No direct transfers, shared contacts or shared creators were found among them.')
+    if (items.length === 0) return nothing('No direct transfers, shared contacts or shared creators were found among them.')
     return found({
       observed: `${times(items.length, 'link')} on the ledger between the large holders and active traders examined.`,
       interpretation: 'Links show where to look next when following funds. They are transactions, and do not show who controls an account.',
@@ -510,7 +534,7 @@ export const accountLinks: Rule = {
       period,
       method: 'Reports direct transfers between two examined accounts, an address that dealt with three or more of them, and an account that created two or more. The issuer is left out, as every holder can deal with it.',
       thresholdReason: 'Any direct link is a fact worth following. Three shared dealings are needed because two can share a popular service by chance.',
-      ...minimum(complete),
+      ...support,
       limitations,
     })
   },

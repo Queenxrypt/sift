@@ -63,7 +63,7 @@ export interface HolderAnalysis {
   positiveHolders: number
   zeroBalances: number
   duplicatesSkipped: number
-  denominators: { supply: string; trustlines: string | null }
+  denominators: { supply: string | null; trustlines: string | null }
   concentration: Concentration[]
   holders: Holder[]
   distribution: DistributionBand[]

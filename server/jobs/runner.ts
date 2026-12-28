@@ -1,5 +1,5 @@
 import type { PauseReason } from '../../shared/jobs.ts'
-import { HorizonError } from '../horizon/client.ts'
+import { HorizonError, type HorizonErrorKind } from '../horizon/client.ts'
 import type { Limiter } from '../horizon/limiter.ts'
 
 const TASK_ATTEMPTS = 3
@@ -35,6 +35,7 @@ export function createRunner<T>(options: RunnerOptions<T>) {
   const failures = new Map<T, number>()
   let consecutiveFailures = 0
   let lastError: string | null = null
+  let lastErrorKind: HorizonErrorKind | null = null
   let lastSeen = Date.now()
   let workers = 0
   let onIdle = () => {}
@@ -52,12 +53,14 @@ export function createRunner<T>(options: RunnerOptions<T>) {
         ? cause
         : new HorizonError('upstream', 'SIFT could not process a page.', '', 0)
     if (error !== cause) console.error(cause)
-    if (tolerate?.(task, error)) {
+    // A rate limit says nothing about this task, so it is never a reason to drop it.
+    if (error.kind !== 'rate_limited' && tolerate?.(task, error)) {
       unfinished.delete(task)
       // One record Horizon cannot serve does not mean that Horizon is struggling.
       return error.kind === 'upstream' || error.kind === 'not_found'
     }
     lastError = error.message
+    lastErrorKind = error.kind
     const count = (failures.get(task) ?? 0) + 1
     failures.set(task, count)
     if (count < TASK_ATTEMPTS) queue.push(task)
@@ -143,6 +146,7 @@ export function createRunner<T>(options: RunnerOptions<T>) {
         failures.clear()
         consecutiveFailures = 0
         lastError = null
+        lastErrorKind = null
         onRun?.()
         await run()
       })()
@@ -172,6 +176,9 @@ export function createRunner<T>(options: RunnerOptions<T>) {
     },
     get lastError() {
       return lastError
+    },
+    get lastErrorKind() {
+      return lastErrorKind
     },
   }
 }

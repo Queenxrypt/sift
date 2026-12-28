@@ -34,6 +34,8 @@ export interface PairActivity {
   lastTradeAt: string | null
   /** Trades read one by one, newest first. Kinds are known only for these. */
   detail: { trades: number; from: string | null; complete: boolean; kinds: KindTotal[] }
+  /** Order-book trades alone, which are read further back than the detail. */
+  orderBook: { trades: number; from: string | null; complete: boolean }
   /** False when the totals cover only the trades read one by one. */
   totalsComplete: boolean
   evidenceUrl: string
@@ -71,6 +73,21 @@ export interface DiscoverySource {
   complete: boolean
 }
 
+/** How much of the order-book history was read, over every pair that traded. */
+export interface OrderBookCoverage {
+  trades: number
+  pairs: number
+  pairsComplete: number
+  /** Extra pages read beyond the latest trades of each pair. */
+  pages: number
+  /** The most extra pages one scan, or one request for older trades, may read. */
+  pagesPerRequest: number
+  /** Pairs with older trades that were not read. Long lists are cut to 10. */
+  unread: { code: string; from: string | null }[]
+  /** Pairs whose older trades Horizon could not return. */
+  failed: number
+}
+
 export interface TradingAnalysis {
   /** First day of trade history that Horizon keeps. */
   historyStart: string | null
@@ -79,6 +96,7 @@ export interface TradingAnalysis {
   pairsTraded: number
   totals: { trades: number; volume: string; trades30d: number; volume30d: string }
   detail: { trades: number; kinds: KindTotal[]; accounts: number }
+  orderBook: OrderBookCoverage
   /** Most traded first. Long lists are cut to the first 100. */
   pairs: PairActivity[]
   /** Codes of pairs with no trade in Horizon's history. */
@@ -90,10 +108,11 @@ export interface TradingAnalysis {
 }
 
 export interface TradingProgress {
-  phase: 'finding' | 'reading'
+  phase: 'finding' | 'reading' | 'older'
   pairsFound: number
   pairsRead: number
   requests: number
+  olderPages: number
 }
 
 export type TradingJob = Job<TradingProgress, TradingAnalysis>

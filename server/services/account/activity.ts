@@ -55,6 +55,8 @@ export interface AssetChange {
   /** The account whose trustline changed. */
   holder: string
   removed: boolean
+  /** True when the ledger records a new trustline, not a new limit on one. */
+  created: boolean
 }
 
 /** Everything read, uncut, for rules that compare accounts. */
@@ -155,6 +157,12 @@ export function createActivity(account: string, assetKey: string) {
           type,
           holder: holder ?? '',
           removed: type === 'change_trust' && operation.limit !== undefined && parseAmount(operation.limit) === 0n,
+          created: changesFor.some(
+            (effect) =>
+              effect.type === 'trustline_created' &&
+              effect.asset_type !== undefined &&
+              assetKeyOf({ ...effect, asset_type: effect.asset_type }) === assetKey,
+          ),
         })
       }
       const call = operation.source_account === account ? describeCall(operation) : null

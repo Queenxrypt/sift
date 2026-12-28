@@ -55,7 +55,10 @@ export interface SupplyComponent {
 
 export interface Supply {
   components: SupplyComponent[]
-  total: string
+  /** Sum of the figures returned. Null when Horizon returned none of them. */
+  total: string | null
+  /** What shares are divided by. Null unless every location was returned. */
+  denominator: string | null
   calculation: string
 }
 

@@ -9,6 +9,8 @@ export type Draft = Omit<Finding, 'id' | 'category' | 'title' | 'moreItems' | 'r
   related?: string[]
   /** Overrides the length of `items` when a rule has already cut its list. */
   totalItems?: number
+  /** Lists more than the usual ten items. */
+  listed?: number
 }
 
 export type Outcome =
@@ -19,6 +21,8 @@ export interface Rule {
   id: string
   category: FindingCategory
   title: string
+  /** Not run unless every supply location was returned, as shares would be wrong. */
+  needsSupply?: boolean
   /** Pure: the same input always gives the same outcome. */
   run: (input: PatternInput, earlier: Finding[]) => Outcome
 }
@@ -28,10 +32,13 @@ export const none = (detail: string): Outcome => ({ outcome: 'none', detail })
 export const notChecked = (detail: string): Outcome => ({ outcome: 'not_checked', detail })
 
 export function toFinding(rule: Rule, draft: Draft): Finding {
-  const { totalItems = draft.items.length, related = [], ...rest } = draft
-  const items = draft.items.slice(0, LISTED_ITEMS)
+  const { totalItems = draft.items.length, related = [], listed = LISTED_ITEMS, ...rest } = draft
+  const items = draft.items.slice(0, listed)
   return { ...rest, id: rule.id, category: rule.category, title: rule.title, items, moreItems: totalItems - items.length, related }
 }
+
+/** A share worked out elsewhere, which may be unknown. */
+export const knownShare = (value: string | null) => (value === null ? 'n/a' : `${value}%`)
 
 /** Exact comparison: is part at least this percentage of total? */
 export const shareAtLeast = (part: bigint, total: bigint, percent: bigint) => total > 0n && part * 100n >= total * percent

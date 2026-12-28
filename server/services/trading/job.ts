@@ -27,11 +27,18 @@ import { createRunner, type StepResult } from '../../jobs/runner.ts'
 import { SOURCE } from '../asset.ts'
 import { createTally } from '../holders/tally.ts'
 import { assetKeyOf, classifyTrade, counterpart, exchangeOf, kindFromOperation, operationIdOf } from './classify.ts'
+import { createAccountIndex, createDealings, type Dealing } from './dealings.ts'
 import { createKinds, createStats, mergeKinds, thirtyDayStart, utcDay, type Stats } from './stats.ts'
 
 /** Totals always cover all of Horizon's history. These limit trade-by-trade detail. */
 const DETAIL_PAGES = 5
 const OPERATION_CHECKS_PER_PAIR = 100
+/** The most extra pages of order-book trades read per scan, over all pairs. */
+const OLDER_PAGES = 300
+const OLDER_ATTEMPTS = 3
+/** Matched accounts whose operations are looked up to learn the trade type. */
+export const LISTED_MATCHES = 25
+const LISTED_UNREAD = 10
 /** Each round reads the busiest accounts not yet read, to find past pairs. */
 const ACCOUNTS_PER_ROUND = 25
 const ACCOUNT_ROUNDS = 2
@@ -58,6 +65,9 @@ interface Pair {
   operationChecks: number
   read: boolean
   rows: TradeRow[]
+  dealings: ReturnType<typeof createDealings>
+  /** Order-book trades. Reading continues from the cursor, past the detail. */
+  book: { trades: number; from: string | null; cursor: string; complete: boolean; failures: number }
 }
 
 /** Pairs whose single trades and daily totals are kept for pattern analysis. */
@@ -83,6 +93,24 @@ export interface PairEvidence {
   dayUrl: (day: string) => string
 }
 
+/** Two accounts matched repeatedly in both directions, in one trading pair. */
+export interface BookMatch extends Dealing {
+  code: string
+  /** True when every order-book trade Horizon keeps for the pair was read. */
+  complete: boolean
+  readFrom: string | null
+  /** Types of the few operations looked up. */
+  sampled: TradeKind[]
+}
+
+export interface OrderBookEvidence {
+  trades: number
+  pairs: number
+  pages: number
+  unread: { code: string; from: string | null }[]
+  matches: BookMatch[]
+}
+
 type Task =
   | { kind: 'offers'; side: 'selling' | 'buying'; cursor: string }
   | { kind: 'pools'; cursor: string }
@@ -90,6 +118,8 @@ type Task =
   | { kind: 'history'; pair: Pair; before: string }
   | { kind: 'account'; account: string; cursor: string; pages: number }
   | { kind: 'operation'; id: string }
+  | { kind: 'older'; pair: Pair }
+  | { kind: 'sample'; id: string }
   | { kind: 'window' }
 
 const SOURCES: Record<PairSource, { label: string; endpoint: string }> = {
@@ -131,10 +161,11 @@ export interface TradingOptions {
   asset: AssetId
   idleMs?: number
   now?: Date
+  olderPages?: number
 }
 
 export function createTradingJob(options: TradingOptions) {
-  const { get, limiter, asset, idleMs, now = new Date() } = options
+  const { get, limiter, asset, idleMs, now = new Date(), olderPages = OLDER_PAGES } = options
   const assetKey = `${asset.code}:${asset.issuer}`
   const recentFrom = thirtyDayStart(now)
   const startedAt = now.toISOString()
@@ -160,6 +191,11 @@ export function createTradingJob(options: TradingOptions) {
   const knownKinds = new Map<string, TradeKind>()
   let operationsFailed = 0
   let historyStart: string | null = null
+  const accountIndex = createAccountIndex()
+  let olderStarted = false
+  let olderLeft = olderPages
+  let olderRead = 0
+  const sampled = new Set<string>()
 
   async function request<T>(path: string, params: Record<string, string> = {}) {
     const response = await get<T>(path, params)
@@ -200,6 +236,8 @@ export function createTradingJob(options: TradingOptions) {
         operationChecks: 0,
         read: false,
         rows: [],
+        dealings: createDealings(accountIndex),
+        book: { trades: 0, from: null, cursor: '', complete: false, failures: 0 },
       }
       pairs.set(key, pair)
       tally.newPairs++
@@ -218,6 +256,12 @@ export function createTradingJob(options: TradingOptions) {
     tally.records += length
   }
 
+  /** Adds an order-book trade to the running totals. It is not kept. */
+  function addToBook(pair: Pair, row: TradeRow) {
+    pair.book.trades++
+    if (row.seller && row.buyer) pair.dealings.add(row.seller, row.buyer, row.amount, row.operation, row.at)
+  }
+
   function addTrade(pair: Pair, trade: HorizonTrade) {
     // The query fixes this asset as the base, so base amounts are its volume.
     const base = parseAmount(trade.base_amount)
@@ -230,13 +274,16 @@ export function createTradingJob(options: TradingOptions) {
     pair.lastTradeAt ??= trade.ledger_close_time
     pair.detailFrom = trade.ledger_close_time
 
-    pair.rows.push({
+    const row: TradeRow = {
       operation,
       at: trade.ledger_close_time,
       amount: base,
       seller: trade.base_account ?? null,
       buyer: trade.counter_account ?? null,
-    })
+    }
+    pair.rows.push(row)
+    if (trade.trade_type === 'orderbook') addToBook(pair, row)
+    pair.book.from = row.at
 
     const notable = {
       id: trade.id,
@@ -293,14 +340,101 @@ export function createTradingJob(options: TradingOptions) {
     task.pages++
     if (items.length < PAGE_SIZE) {
       pair.detailComplete = true
+      pair.book.complete = true
       pair.read = true
       return { healthy, done: true }
     }
     if (task.pages < DETAIL_PAGES) return { healthy, done: false }
+    pair.book.cursor = task.cursor
     pair.history = createStats(recentFrom)
     runner.add([{ kind: 'history', pair, before: '' }])
     return { healthy, done: true }
   }
+
+  /**
+   * Reads one older page of order-book trades. The whole page is checked before
+   * any of it is counted, and the cursor moves with the totals, so a failure or
+   * a pause can neither skip a trade nor count one twice.
+   */
+  async function readOlderPage({ pair }: Extract<Task, { kind: 'older' }>): Promise<StepResult> {
+    const { book } = pair
+    if (olderLeft <= 0) return { healthy: true, done: true }
+    // Taken before the request, as other pairs are read at the same time.
+    olderLeft--
+    try {
+      const { items, healthy } = await page<HorizonTrade>('/trades', {
+        ...pairParams(assetKey, pair.key),
+        trade_type: 'orderbook',
+        order: 'desc',
+        cursor: book.cursor,
+      })
+      let cursor = book.cursor
+      const rows: TradeRow[] = []
+      for (const trade of items) {
+        if (trade.trade_type !== 'orderbook' || !trade.base_account || !trade.counter_account) {
+          throw new HorizonError('upstream', 'Horizon returned an unexpected trade record.', '/trades', 0)
+        }
+        if (!isOlder(trade.paging_token, cursor)) continue
+        cursor = trade.paging_token
+        rows.push({
+          operation: operationIdOf(trade),
+          at: trade.ledger_close_time,
+          amount: parseAmount(trade.base_amount),
+          seller: trade.base_account,
+          buyer: trade.counter_account,
+        })
+      }
+      if (items.length === PAGE_SIZE && rows.length === 0) {
+        throw new HorizonError('upstream', 'Horizon repeated a page.', '/trades', 0)
+      }
+      for (const row of rows) addToBook(pair, row)
+      book.cursor = cursor
+      book.from = rows.at(-1)?.at ?? book.from
+      book.failures = 0
+      book.complete = items.length < PAGE_SIZE
+      olderRead++
+      return { healthy, done: book.complete }
+    } catch (error) {
+      olderLeft++
+      throw error
+    }
+  }
+
+  /** Pairs take turns, a page each, starting with those that have fewest trades. */
+  function queueOlder() {
+    runner.add(
+      [...pairs.values()]
+        .filter((pair) => pair.history && !pair.book.complete)
+        .sort((a, b) => statsOf(a).trades - statsOf(b).trades || (a.key < b.key ? -1 : 1))
+        .map((pair) => ({ kind: 'older', pair })),
+    )
+  }
+
+  const samplesOf = (match: Dealing) => [...new Set([match.out.latest.operation, match.back.latest.operation, match.from.operation])]
+
+  function findMatches(): BookMatch[] {
+    return [...pairs.values()]
+      .flatMap((pair) =>
+        pair.dealings.matches().map((match) => ({
+          ...match,
+          code: codeOf(pair.key),
+          complete: pair.book.complete,
+          readFrom: pair.book.from,
+          sampled: samplesOf(match).flatMap((id) => knownKinds.get(id) ?? []),
+        })),
+      )
+      .sort((a, b) => b.out.trades + b.back.trades - a.out.trades - a.back.trades || (a.first + a.second < b.first + b.second ? -1 : 1))
+  }
+
+  /** Trade records rarely show their type, so a few operations are looked up. */
+  function queueSamples() {
+    const ids = new Set(findMatches().slice(0, LISTED_MATCHES).flatMap(samplesOf))
+    const fresh = [...ids].filter((id) => !knownKinds.has(id) && !sampled.has(id))
+    for (const id of fresh) sampled.add(id)
+    runner.add(fresh.map((id) => ({ kind: 'sample', id })))
+  }
+
+  const unreadBooks = () => busiest().filter((pair) => !pair.book.complete)
 
   /** Daily totals cover the whole history in a few requests, but not trade kinds. */
   async function readHistory(task: Extract<Task, { kind: 'history' }>): Promise<StepResult> {
@@ -391,6 +525,14 @@ export function createTradingJob(options: TradingOptions) {
         knownKinds.set(task.id, kind)
         return { healthy, done: true }
       }
+      case 'older':
+        return readOlderPage(task)
+      case 'sample': {
+        const { body, healthy } = await request<{ type?: string }>(`/operations/${task.id}`)
+        records++
+        knownKinds.set(task.id, kindFromOperation(body?.type ?? ''))
+        return { healthy, done: true }
+      }
       case 'window': {
         historyStart = await readHistoryStart(request)
         return { healthy: true, done: true }
@@ -402,7 +544,13 @@ export function createTradingJob(options: TradingOptions) {
     limiter,
     idleMs,
     step,
-    tolerate(task) {
+    tolerate(task, error) {
+      if (task.kind === 'older') {
+        // Without a connection every pair would fail, so the scan pauses instead.
+        if (error.kind === 'network') return false
+        return ++task.pair.book.failures >= OLDER_ATTEMPTS
+      }
+      if (task.kind === 'sample') return true
       if (task.kind === 'operation') {
         // These trades stay "unchecked" rather than being guessed at.
         operationsFailed++
@@ -414,21 +562,29 @@ export function createTradingJob(options: TradingOptions) {
       return true
     },
     onDrained() {
-      if (accountRounds >= ACCOUNT_ROUNDS) {
-        // Only the busiest pairs are examined for patterns, so free the rest.
-        for (const pair of busiest().slice(PATTERN_PAIRS)) pair.rows = []
-        return
+      if (accountRounds < ACCOUNT_ROUNDS) {
+        const next = [...participants]
+          .filter(([account]) => !accountsRead.has(account))
+          .sort((a, b) => b[1].trades - a[1].trades)
+          .slice(0, ACCOUNTS_PER_ROUND)
+          .map(([account]) => account)
+        // The issuer is read first in case nothing else reveals a market.
+        if (accountRounds === 0 && !accountsRead.has(asset.issuer)) next.unshift(asset.issuer)
+        accountRounds++
+        for (const account of next) accountsRead.add(account)
+        runner.add([...new Set(next)].map((account) => ({ kind: 'account', account, cursor: '', pages: 0 })))
+        if (next.length > 0) return
       }
-      const next = [...participants]
-        .filter(([account]) => !accountsRead.has(account))
-        .sort((a, b) => b[1].trades - a[1].trades)
-        .slice(0, ACCOUNTS_PER_ROUND)
-        .map(([account]) => account)
-      // The issuer is read first in case nothing else reveals a market.
-      if (accountRounds === 0 && !accountsRead.has(asset.issuer)) next.unshift(asset.issuer)
-      accountRounds++
-      for (const account of next) accountsRead.add(account)
-      runner.add([...new Set(next)].map((account) => ({ kind: 'account', account, cursor: '', pages: 0 })))
+      // Every pair and its size is known by now, so the budget can be shared.
+      if (!olderStarted) {
+        olderStarted = true
+        queueOlder()
+        if (runner.remaining((task) => task.kind === 'older') > 0) return
+      }
+      queueSamples()
+      if (runner.remaining((task) => task.kind === 'sample') > 0) return
+      // Only the busiest pairs are examined trade by trade, so free the rest.
+      for (const pair of busiest().slice(PATTERN_PAIRS)) pair.rows = []
     },
   })
   runner.add([
@@ -469,6 +625,7 @@ export function createTradingJob(options: TradingOptions) {
         complete: pair.detailComplete,
         kinds: pair.kinds.list(),
       },
+      orderBook: { trades: pair.book.trades, from: pair.book.from, complete: pair.book.complete },
       totalsComplete: pair.read,
       evidenceUrl: `${HORIZON_URL}/trades?${query}`,
     }
@@ -481,6 +638,7 @@ export function createTradingJob(options: TradingOptions) {
     const months = new Map<string, { trades: number; volume: bigint }>()
     const totals = { trades: 0, volume: 0n, trades30d: 0, volume30d: 0n }
     let detailTrades = 0
+    const unread = unreadBooks()
     for (const pair of traded) {
       const stats = statsOf(pair)
       totals.trades += stats.trades
@@ -510,6 +668,15 @@ export function createTradingJob(options: TradingOptions) {
         trades: detailTrades,
         kinds: mergeKinds(traded.map((pair) => pair.kinds.list())),
         accounts: participants.size,
+      },
+      orderBook: {
+        trades: traded.reduce((sum, pair) => sum + pair.book.trades, 0),
+        pairs: traded.length,
+        pairsComplete: traded.length - unread.length,
+        pages: olderRead,
+        pagesPerRequest: olderPages,
+        unread: unread.slice(0, LISTED_UNREAD).map((pair) => ({ code: codeOf(pair.key), from: pair.book.from })),
+        failed: unread.filter((pair) => pair.book.failures >= OLDER_ATTEMPTS).length,
       },
       pairs: traded.slice(0, LISTED_PAIRS).map(describe),
       untraded: {
@@ -566,6 +733,22 @@ export function createTradingJob(options: TradingOptions) {
             return `${HORIZON_URL}/trade_aggregations?${query}`
           },
         })),
+    /** Order-book history of every pair, with the accounts matched repeatedly. */
+    orderBook: (): OrderBookEvidence => ({
+      trades: [...pairs.values()].reduce((sum, pair) => sum + pair.book.trades, 0),
+      pairs: busiest().length,
+      pages: olderRead,
+      unread: unreadBooks().map((pair) => ({ code: codeOf(pair.key), from: pair.book.from })),
+      matches: findMatches(),
+    }),
+    /** Continues every unfinished order-book history, with a new page budget. */
+    readOlder() {
+      if (runner.state !== 'finished' || unreadBooks().length === 0) return
+      olderLeft = olderPages
+      for (const pair of unreadBooks()) pair.book.failures = 0
+      queueOlder()
+      runner.start()
+    },
     /** The most active accounts, by trades and then by volume. */
     leaders(byTrades: number, byVolume: number): string[] {
       const rank = (order: (a: [string, { trades: number; volume: bigint }], b: [string, { trades: number; volume: bigint }]) => number, keep: number) =>
@@ -596,6 +779,10 @@ export function createTradingJob(options: TradingOptions) {
           `${partial} busy ${partial === 1 ? 'pair has' : 'pairs have'} only the latest ${DETAIL_PAGES * PAGE_SIZE} trades read one by one. Totals still cover the full history.`,
         )
       }
+      const { orderBook } = data
+      if (olderStarted && orderBook.pairsComplete < orderBook.pairs) {
+        limits.push(`${orderBook.pairs - orderBook.pairsComplete} of ${orderBook.pairs} pairs have older order-book trades that were not read. At most ${olderPages} extra pages are read at a time.`)
+      }
       if (unchecked > operationsFailed) {
         limits.push(`At most ${OPERATION_CHECKS_PER_PAIR} order-book operations are checked for each pair.`)
       }
@@ -604,6 +791,7 @@ export function createTradingJob(options: TradingOptions) {
       const errors: string[] = []
       if (failedCount > 0) errors.push(`${failedCount} queries could not be completed.`)
       if (lastError && state !== 'finished') errors.push(lastError)
+      if (orderBook.failed > 0) errors.push(`Older order-book trades could not be read for ${orderBook.failed} ${orderBook.failed === 1 ? 'pair' : 'pairs'}.`)
       if (operationsFailed > 0) errors.push(`${operationsFailed} operations could not be checked.`)
       const accountsFailed = discovery.get('accounts')!.failed
       if (accountsFailed > 0) errors.push(`Activity could not be read for ${accountsFailed} accounts.`)
@@ -612,10 +800,11 @@ export function createTradingJob(options: TradingOptions) {
         state,
         pauseReason,
         progress: {
-          phase: runner.remaining((task) => task.kind === 'offers' || task.kind === 'pools') > 0 ? 'finding' : 'reading',
+          phase: runner.remaining((task) => task.kind === 'offers' || task.kind === 'pools') > 0 ? 'finding' : runner.remaining((task) => task.kind === 'older') > 0 ? 'older' : 'reading',
           pairsFound: data.pairsFound,
           pairsRead: data.pairsRead,
           requests,
+          olderPages: olderRead,
         },
         section: {
           data,

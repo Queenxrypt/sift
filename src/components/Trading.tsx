@@ -4,6 +4,7 @@ import { AUTO_START_POOLS, type TradingJob } from '../../shared/trading.ts'
 import { count, plural } from '../format.ts'
 import { useJob } from '../useJob.ts'
 import { JobFailure, JobProgress } from './JobStatus.tsx'
+import { OrderBookHistory } from './OrderBookHistory.tsx'
 import { ReportSection } from './ReportSection.tsx'
 import { TradingView } from './TradingView.tsx'
 
@@ -17,8 +18,8 @@ export function useTradingScan(asset: AssetId, supply: Supply | null) {
 }
 
 export function Trading({ asset, scan }: { asset: AssetId; scan: ReturnType<typeof useTradingScan> }) {
-  const { job, error, busy, act, pools } = scan
-  const failure = error && <JobFailure error={error} onReconnect={() => act('read')} />
+  const { job, error, busy, retrying, act, pools } = scan
+  const failure = error && <JobFailure error={error} retrying={retrying} onReconnect={() => act('read')} />
 
   if (!job || job.state === 'not_started') {
     return (
@@ -49,7 +50,7 @@ export function Trading({ asset, scan }: { asset: AssetId; scan: ReturnType<type
   const { state, progress, pauseReason, section } = job
   const finished = state === 'finished'
   const percent =
-    progress.phase === 'finding' || progress.pairsFound === 0
+    progress.phase !== 'reading' || progress.pairsFound === 0
       ? null
       : Math.min(99, Math.floor((progress.pairsRead / progress.pairsFound) * 100))
 
@@ -73,6 +74,7 @@ export function Trading({ asset, scan }: { asset: AssetId; scan: ReturnType<type
             >
               {progress.phase === 'finding' ? 'Looking for trading pairs. ' : ''}
               {plural(progress.pairsFound, 'possible pair')} found, {count(progress.pairsRead)} read.
+              {progress.phase === 'older' && ` Reading older order-book trades: ${plural(progress.olderPages, 'extra page')} so far.`}
             </JobProgress>
           )}
         </>
@@ -81,6 +83,13 @@ export function Trading({ asset, scan }: { asset: AssetId; scan: ReturnType<type
       {(data) => (
         <>
           <TradingView data={data} code={asset.code} finished={finished} />
+          <OrderBookHistory
+            orderBook={data.orderBook}
+            historyStart={data.historyStart}
+            finished={finished}
+            busy={busy}
+            onOlder={() => act('older')}
+          />
           {finished && (
             <button type="button" className="secondary show-more" disabled={busy} onClick={() => act('restart')}>
               Scan again

@@ -16,6 +16,11 @@ const KIND_LABELS: Record<TradeKind, string> = {
 
 const shareOf = (part: number, total: number) => percentOf(String(part), String(total))
 const shareText = (part: number, total: number) => shareLabel(shareOf(part, total), String(part))
+/** Unchecked trades could be of this kind too, so the share is a minimum, rounded down. */
+function leastText(part: number, total: number) {
+  const hundredths = Math.floor((part * 10_000) / total)
+  return part > 0 && hundredths === 0 ? 'more than 0%' : `at least ${(hundredths / 100).toFixed(2)}%`
+}
 const utc = (iso: string) => `${iso.slice(0, 16).replace('T', ' ')} UTC`
 
 interface ViewProps {
@@ -46,11 +51,17 @@ function Finding({ data, code, finished }: ViewProps) {
   const paths = data.detail.kinds
     .filter((row) => row.kind === 'book_path' || row.kind === 'pool_path')
     .reduce((sum, row) => sum + row.trades, 0)
+  const { trades: read } = data.detail
+  const unchecked = data.detail.kinds.find((row) => row.kind === 'unchecked')?.trades ?? 0
   return (
     <p className="finding">
       {code} has traded against {plural(data.pairsTraded, 'asset')}. {top.code} is the busiest, with{' '}
-      {shareText(top.trades, data.totals.trades)} of trades. Of the {count(data.detail.trades)} trades
-      read one by one, {shareText(paths, data.detail.trades)} were path payments, not offers.
+      {shareText(top.trades, data.totals.trades)} of trades. Of the{' '}
+      {read < data.totals.trades
+        ? `latest ${count(read)} trades read one by one, out of ${count(data.totals.trades)}`
+        : `${count(read)} trades read one by one`}
+      , {unchecked > 0 ? leastText(paths, read) : shareText(paths, read)} were path payments, not offers.
+      {unchecked > 0 && ` ${count(unchecked)} were not checked, so the true share may be higher.`}
     </p>
   )
 }
@@ -91,6 +102,10 @@ function PairRow({ pair, data, code }: { pair: PairActivity; data: TradingAnalys
               : detail.complete
                 ? `Every trade was read, starting on ${pair.firstTradeDay}.`
                 : `Totals cover ${pair.firstTradeDay} onwards. The trade types cover only the latest ${count(detail.trades)} trades, since ${detail.from ? utc(detail.from) : 'an unknown date'}.`}
+          </p>
+          <p>
+            {plural(pair.orderBook.trades, 'order-book trade')} read,{' '}
+            {pair.orderBook.complete ? 'which is all that Horizon keeps.' : `back to ${pair.orderBook.from ? utc(pair.orderBook.from) : 'an unknown date'}. Older ones were not read.`}
           </p>
         </details>
       </th>
@@ -152,6 +167,9 @@ function Pairs({ data, code }: ViewProps) {
 
 function Kinds({ data, code }: ViewProps) {
   const { kinds, trades } = data.detail
+  const unchecked = kinds.find((row) => row.kind === 'unchecked')?.trades ?? 0
+  // Pool trades are known from the trade record. The other two need a lookup.
+  const isMinimum = (kind: TradeKind) => unchecked > 0 && (kind === 'offer' || kind === 'book_path')
   return (
     <>
       <h4>How trades happened</h4>
@@ -171,7 +189,7 @@ function Kinds({ data, code }: ViewProps) {
               <tr key={row.kind}>
                 <th scope="row">{KIND_LABELS[row.kind]}<Bar share={shareOf(row.trades, trades)} /></th>
                 <td className="number">{groupDigits(row.volume)}</td>
-                <td className="number">{shareText(row.trades, trades)}</td>
+                <td className="number">{isMinimum(row.kind) ? leastText(row.trades, trades) : shareText(row.trades, trades)}</td>
                 <td className="number">{plural(row.trades, 'trade')}</td>
               </tr>
             ))}
@@ -182,6 +200,7 @@ function Kinds({ data, code }: ViewProps) {
         pair. A path payment converts one asset to another while sending it, so it is not a trade
         placed on the order book. Only path payments can use liquidity pools. Order-book trades are
         identified by looking up their operation.
+        {unchecked > 0 && ` ${plural(unchecked, 'trade')} could not be identified this way, so the shares and volumes of offers and order-book path payments are minimums.`}
       </p>
     </>
   )

@@ -11,7 +11,8 @@ import { analysePatterns, RULES } from '../../server/services/patterns/engine.ts
 import type { AccountEvidence, PatternInput } from '../../server/services/patterns/input.ts'
 import { createPatternJob } from '../../server/services/patterns/job.ts'
 import { findSpikes } from '../../server/services/patterns/trading.ts'
-import type { PairEvidence, TradeRow } from '../../server/services/trading/job.ts'
+import { createDealings } from '../../server/services/trading/dealings.ts'
+import type { OrderBookEvidence, PairEvidence, TradeRow } from '../../server/services/trading/job.ts'
 
 const ISSUER = 'GAJMPX5NBOG6TQFPQGRABJEEB2YE7RFRLUKJDZAZGAD5GFX4J7TADAZ6'
 const asset = { code: 'TEST', issuer: ISSUER }
@@ -26,6 +27,7 @@ const supplyWith = (trustlines: number, other: Partial<Record<string, number>> =
       key, label: key, amount: value!.toFixed(7), share: null, count: 1, countUnit: '', sourceField: '',
     })),
     total: Object.values(rows).reduce<number>((sum, value) => sum + value!, 0).toFixed(7),
+    denominator: Object.values(rows).reduce<number>((sum, value) => sum + value!, 0).toFixed(7),
     calculation: '',
   }
 }
@@ -68,6 +70,7 @@ function accountOf(account: string, spec: AccountSpec = {}): AccountEvidence {
     roles: ['Holder'],
     investigation: {
       account,
+      historyStart: '2025-11-18',
       profile: { assetBalance: { balance: (spec.balance ?? 0).toFixed(7) } },
       creation: spec.creator ? { creator: spec.creator, evidenceUrl: 'x/operations/77' } : null,
     } as unknown as AccountEvidence['investigation'],
@@ -90,8 +93,22 @@ const pairOf = (trades: TradeRow[], extra: Partial<PairEvidence> = {}): PairEvid
   code: 'XLM', evidenceUrl: 'pair', trades, tradesComplete: true, days: new Map(), daysComplete: true, dayUrl: (day) => day, ...extra,
 })
 
+/** The order-book view of some pairs, as the trading scan would give it. */
+const bookOf = (pairs: PairEvidence[], sampled: OrderBookEvidence['matches'][number]['sampled'] = ['book_path']): OrderBookEvidence => ({
+  trades: pairs.reduce((sum, pair) => sum + pair.trades.filter((row) => row.seller && row.buyer).length, 0),
+  pairs: pairs.length,
+  pages: 0,
+  unread: pairs.filter((pair) => !pair.tradesComplete).map(({ code }) => ({ code, from: at('2026-12-20') })),
+  matches: pairs.flatMap((pair) => {
+    const dealings = createDealings()
+    for (const row of pair.trades) if (row.seller && row.buyer) dealings.add(row.seller, row.buyer, row.amount, row.operation, row.at)
+    return dealings.matches().map((match) => ({ ...match, code: pair.code, complete: pair.tradesComplete, readFrom: at('2026-12-20'), sampled }))
+  }),
+})
+
 const input = (parts: Partial<PatternInput> = {}): PatternInput => ({
-  asset, now: NOW, supply: supplyWith(1000), holders: null, trading: null, accounts: [], accountsFailed: 0, ...parts,
+  asset, now: NOW, supply: supplyWith(1000), holders: null, trading: null, accounts: [], accountsFailed: 0,
+  orderBook: parts.trading ? bookOf(parts.trading.pairs) : null, ...parts,
 })
 const outcome = (id: string, parts: Partial<PatternInput>) => {
   const { findings, checks } = analysePatterns(input(parts))
@@ -204,6 +221,34 @@ test('back-and-forth trading needs both directions and little net change', () =>
   assert.equal(run(both(5, 5, 2)).check.outcome, 'none')
 })
 
+test('two-way matches say how much was read, and how the trades were made', () => {
+  const trades = Array.from({ length: 10 }, (_, i) => trade(i % 2 ? 'GA' : 'GB', i % 2 ? 'GB' : 'GA', 1))
+  const run = (tradesComplete: boolean, sampled: OrderBookEvidence['matches'][number]['sampled']) => {
+    const pairs = [pairOf(trades, { tradesComplete })]
+    return outcome('two-way-trading', { trading: { pairs, complete: true }, orderBook: bookOf(pairs, sampled) }).finding!
+  }
+  const whole = run(true, ['book_path', 'book_path'])
+  assert.equal(whole.strength, 'strong')
+  assert.match(whole.observed, /^In all the order-book history Horizon keeps/)
+  assert.match(whole.interpretation, /path payments.*does not choose whose offer/)
+  assert.match(JSON.stringify(whole.items[0]!.measurements), /2 of 2 sampled were path payments/)
+  assert.doesNotMatch(JSON.stringify(whole), /traded with each other|trade back and forth/)
+
+  // Older trades could widen the net change and undo a match.
+  const part = run(false, ['offer'])
+  assert.equal(part.strength, 'limited')
+  assert.match(part.observed, /^In the order-book history read so far/)
+  assert.match(part.limitations.join(' '), /XLM \(read back to 2026-12-20\)/)
+  assert.doesNotMatch(part.interpretation, /were path payments/)
+  assert.match(JSON.stringify(run(true, []).items[0]!.measurements), /Not looked up/)
+})
+
+test('all matches are listed, beyond the usual ten', () => {
+  const trades = Array.from({ length: 130 }, (_, i) => trade(i % 2 ? `GA${i % 13}` : `GB${i % 13}`, i % 2 ? `GB${i % 13}` : `GA${i % 13}`, 1))
+  const { finding } = outcome('two-way-trading', { trading: { pairs: [pairOf(trades)], complete: true } })
+  assert.deepEqual([finding!.items.length, finding!.moreItems], [13, 0])
+})
+
 test('says when the amounts behind a pattern are tiny', () => {
   const trades = [...Array.from({ length: 5 }, () => trade('GA', 'GB', 1)), ...Array.from({ length: 5 }, () => trade('GB', 'GA', 1))]
   const trading = { pairs: [pairOf(trades)], complete: true }
@@ -283,8 +328,8 @@ test('a balance change needs doubling or halving, and some size', () => {
 })
 
 test('reports new large holders and issuer controls', () => {
-  const change = (type: string, holder: string, when: string, removed = false) => ({ operation: String(next++), at: when, type, holder, removed })
-  const fresh = accountOf('GA', { balance: 5, changes: [change('change_trust', 'GA', at('2026-12-10'))], rows: [move('in', 'GX', 5, at('2026-12-11'))] })
+  const change = (type: string, holder: string, when: string, created = false) => ({ operation: String(next++), at: when, type, holder, removed: false, created })
+  const fresh = accountOf('GA', { balance: 5, creator: 'GX', changes: [change('change_trust', 'GA', at('2026-12-10'), true)], rows: [move('in', 'GX', 5, at('2026-12-11'))] })
   assert.match(outcome('trustline-changes', { accounts: [fresh] }).finding!.items[0]!.text, /First trustline opened/)
   // Only a new limit: the account already held the asset.
   const older = accountOf('GA', { balance: 5, changes: [change('change_trust', 'GA', at('2026-12-10'))], rows: [move('in', 'GX', 5, at('2026-03-01'))] })
@@ -335,15 +380,96 @@ test('the same input always gives the same result', () => {
   assert.deepEqual(analysePatterns(parts), analysePatterns(parts))
 })
 
+// Regression: a CLPX report denied two-way trading that Horizon's older trades showed.
+test('an incomplete trade history is never a definite "nothing found"', () => {
+  const quiet = Array.from({ length: 120 }, (_, i) => trade(`GS${i % 30}`, `GB${i % 29}`, 1))
+  const check = (id: string, extra: Partial<PairEvidence>, complete = true) =>
+    outcome(id, { holders: holdersOf([['GA', 300]]), trading: { pairs: [pairOf(quiet, extra)], complete } }).check
+  for (const id of ['two-way-trading', 'large-trades', 'trading-concentration', 'holders-who-trade']) {
+    assert.equal(check(id, {}).outcome, 'none', id)
+    const older = check(id, { tradesComplete: false })
+    assert.equal(older.outcome, 'not_checked', id)
+    assert.match(older.detail, /in the trades read, but 1 pair has older trades that were not read/, id)
+    assert.doesNotMatch(older.detail, /No two accounts/, id)
+    assert.equal(check(id, {}, false).outcome, 'not_checked', id)
+  }
+  assert.equal(check('activity-spikes', {}).outcome, 'none')
+  assert.equal(check('activity-spikes', { daysComplete: false }).outcome, 'not_checked')
+})
+
+const HISTORY_RULES = ['large-transfers', 'repeated-transfers', 'rapid-movement', 'repeated-interactions', 'many-counterparties', 'trustline-changes', 'account-links']
+
+test('an incomplete account history is never a definite "nothing found"', () => {
+  const run = (id: string, spec: AccountSpec, accountsFailed = 0) =>
+    outcome(id, { accounts: [accountOf('GA', spec), accountOf('GB', { creator: 'GX' })], accountsFailed }).check
+  for (const id of HISTORY_RULES) {
+    assert.equal(run(id, { creator: 'GY' }).outcome, 'none', id)
+    const short = run(id, { reachedStart: false, from: at('2026-12-20') })
+    assert.equal(short.outcome, 'not_checked', id)
+    assert.match(short.detail, /1 account has older activity that was not read/, id)
+    assert.equal(run(id, { creator: 'GY' }, 1).outcome, 'not_checked', id)
+    // Everything Horizon keeps was read, but the account is older than that.
+    assert.match(run(id, {}).detail, /history starts on 2025-11-18/, id)
+  }
+  for (const id of ['large-flows', 'balance-changes']) {
+    assert.equal(run(id, { creator: 'GY' }).outcome, 'none', id)
+    assert.equal(run(id, { reachedStart: false, from: at('2026-12-20') }).outcome, 'not_checked', id)
+    assert.equal(run(id, { creator: 'GY' }, 1).outcome, 'not_checked', id)
+  }
+})
+
+test('accounts older than Horizon’s history are not described as fully read', () => {
+  const rows = [move('out', 'GB', 20, at('2026-12-10'))]
+  const run = (spec: AccountSpec) => outcome('large-transfers', { accounts: [accountOf('GA', { rows, ...spec })] }).finding!
+  const older = run({})
+  assert.equal(older.strength, 'moderate')
+  assert.doesNotMatch(older.strengthReason, /full history|from its creation/)
+  assert.match(older.limitations.join(' '), /starts on 2025-11-18/)
+  assert.equal(run({ creator: 'GX' }).strength, 'strong')
+  assert.equal(run({ creator: 'GX', reachedStart: false }).strength, 'moderate')
+})
+
+test('a new limit on an existing trustline is not a new trustline', () => {
+  const run = (created: boolean, creator?: string) => outcome('trustline-changes', {
+    accounts: [accountOf('GA', { balance: 500, creator, changes: [{ operation: '1', at: at('2026-12-20'), type: 'change_trust', holder: 'GA', removed: false, created }] })],
+  })
+  assert.equal(run(false).finding, undefined)
+  assert.equal(run(false, 'GX').finding, undefined)
+  assert.match(run(true, 'GX').finding!.items[0]!.text, /^First trustline opened/)
+  // Records before Horizon's history could hold an earlier one, so "first" is not claimed.
+  assert.match(run(true).finding!.items[0]!.text, /^Trustline opened/)
+})
+
+test('rules that need supply are not checked without it', () => {
+  const unknown: Supply = { ...supplyWith(0), total: null, denominator: null, components: supplyWith(0).components.map((row) => ({ ...row, amount: null })) }
+  const parts = {
+    supply: unknown, holders: holdersOf([['GA', 600]]), accounts: [accountOf('GA', { creator: 'GX' })],
+    trading: { pairs: [pairOf([trade('GA', 'GB', 5)])], complete: true },
+  }
+  for (const id of ['top-holders', 'large-holder', 'other-locations', 'holder-shift', 'large-transfers', 'rapid-movement', 'large-flows', 'balance-changes', 'trustline-changes', 'holders-who-trade']) {
+    assert.equal(outcome(id, parts).check.outcome, 'not_checked', id)
+    // Known balances of 1,000 with one location missing are not a base for shares.
+    assert.equal(outcome(id, { ...parts, supply: { ...supplyWith(1000), denominator: null } }).check.outcome, 'not_checked', id)
+  }
+})
+
+test('says when missing supply left part of a rule out', () => {
+  const issuer = accountOf(ISSUER, { changes: [{ operation: '1', at: at('2026-12-01'), type: 'clawback', holder: 'GB', removed: false, created: false }] })
+  const { finding } = outcome('trustline-changes', { accounts: [issuer], supply: { ...supplyWith(1000), denominator: null } })
+  assert.match(finding!.limitations.join(' '), /new large holders could not be recognised/)
+})
+
 // The job: which accounts it reads, and how it checks what it cites.
 const HOLDER = 'GHOLDER'
-function jobWith(options: { failAccount?: boolean; failVerify?: boolean } = {}) {
+function jobWith(options: { failAccount?: boolean; failVerify?: boolean; limited?: boolean; slowMs?: number; idleMs?: number } = {}) {
   const requested: string[] = []
   const TEST = { asset_type: 'credit_alphanum4', asset_code: 'TEST', asset_issuer: ISSUER }
   const id = String((60_000_000n << 32n) + 1n)
   const when = at('2026-12-20')
   const get: HorizonGet = async (path, params = {}) => {
     requested.push(path)
+    if (options.limited) throw new HorizonError('rate_limited', 'Wait.', path, 0)
+    if (options.slowMs) await new Promise((resolve) => setTimeout(resolve, options.slowMs))
     if (options.failAccount && path.startsWith(`/accounts/${HOLDER}`)) throw new HorizonError('timeout', 'No response.', path, 2)
     if (options.failVerify && path.startsWith('/operations/')) throw new HorizonError('upstream', 'HTTP 503', path, 2)
     const list = (records: unknown[]) => ({ _embedded: { records: params.cursor ? [] : records } })
@@ -358,8 +484,8 @@ function jobWith(options: { failAccount?: boolean; failVerify?: boolean } = {}) 
     return { body: body as never, url: path, retries: 0, retrievedAt: NOW.toISOString(), latestLedger: 61_000_000 }
   }
   const holders = { state: 'finished', pauseReason: null, progress: {}, section: { data: holdersOf([[HOLDER, 600]])!.data, coverage: { retrievedAt: NOW.toISOString() }, notes: [] } } as unknown as HolderScan
-  const job = createPatternJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, supply: supplyWith(1000), holders, trading: null, now: NOW })
-  return { job, requested }
+  const job = createPatternJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, supply: supplyWith(1000), holders, trading: null, now: NOW, idleMs: options.idleMs })
+  return { job, requested, options }
 }
 
 test('reads the accounts the scans point to, then checks every cited operation', async () => {
@@ -370,13 +496,38 @@ test('reads the accounts the scans point to, then checks every cited operation',
   const { state, section } = job.snapshot()
   assert.equal(state, 'finished')
   assert.deepEqual(section.data!.accounts.map((one) => one.roles), [['Issuer'], ['Holder 1']])
-  assert.deepEqual(section.data!.inputs, { holders: 'complete', trading: 'missing' })
+  assert.deepEqual(section.data!.inputs, { holders: 'complete', trading: 'missing', orderBookPages: 0 })
   const evidence = section.data!.findings.find((one) => one.id === 'large-transfers')!.items[0]!.evidence[0]!
   assert.deepEqual(evidence.check, { transaction: 'verified-hash', successful: true, at: at('2026-12-20') })
   assert.deepEqual(section.data!.verification, { cited: 1, verified: 1, failed: 0 })
   // Cited by several findings, but looked up once.
   assert.equal(requested.filter((path) => path.startsWith('/operations/')).length, 1)
   assert.equal(section.coverage.status, 'partial')
+})
+
+test('a rate limit pauses the analysis, and resuming loses no account', async () => {
+  const { job, options } = jobWith({ limited: true })
+  job.start()
+  await job.settled()
+  assert.equal(job.snapshot().state, 'paused')
+  options.limited = false
+  job.start()
+  await job.settled()
+  const { state, section } = job.snapshot()
+  assert.equal(state, 'finished')
+  assert.ok(section.data!.accounts.every((one) => one.read))
+})
+
+test('a long account history is read in full while the report is watched', async () => {
+  const { job } = jobWith({ slowMs: 40, idleMs: 60 })
+  job.start()
+  const watching = setInterval(() => job.snapshot(), 10)
+  await job.settled()
+  clearInterval(watching)
+  const { state, section } = job.snapshot()
+  assert.equal(state, 'finished')
+  assert.equal(section.data!.findings.some((one) => one.id === 'large-transfers'), true)
+  assert.ok(section.data!.accounts.every((one) => one.reachedStart))
 })
 
 test('discloses accounts and evidence that could not be read', async () => {

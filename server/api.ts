@@ -102,6 +102,10 @@ export function createApi(get: HorizonGet = createHorizonClient()) {
     'GET /api/trading': (asset) => trading.read(asset),
     'POST /api/trading/start': (asset, query) => trading.start(asset, query.has('restart')),
     'POST /api/trading/pause': (asset) => trading.pause(asset),
+    'POST /api/trading/older': async (asset) => {
+      ;(await trading.find(asset))?.readOlder()
+      return trading.read(asset)
+    },
     'GET /api/patterns': (asset) => patterns.read(asset),
     'POST /api/patterns/start': (asset, query) => patterns.start(asset, query.has('restart')),
     'POST /api/patterns/pause': (asset) => patterns.pause(asset),

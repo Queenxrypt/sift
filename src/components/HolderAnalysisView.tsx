@@ -26,8 +26,16 @@ function Finding({ data, finished }: { data: HolderAnalysis; finished: boolean }
       </p>
     )
   }
-  const share = shareLabel(top.shareOfSupply, top.amount)
   const who = top.accounts === 1 ? 'The largest account holds' : `The ${top.accounts} largest accounts hold`
+  if (data.denominators.supply === null) {
+    return (
+      <p className="finding">
+        {who} {top.shareOfTrustlines === null ? `${groupDigits(top.amount)} units` : `${shareLabel(top.shareOfTrustlines, top.amount)} of trustline balances`}
+        {!finished && ' so far'}. The share of total supply is unavailable, because Horizon&rsquo;s supply figures are incomplete.
+      </p>
+    )
+  }
+  const share = shareLabel(top.shareOfSupply, top.amount)
   if (finished) return <p className="finding">{who} {share} of total supply.</p>
   return (
     <p className="finding">
@@ -67,7 +75,7 @@ function Concentration({ data, finished }: { data: HolderAnalysis; finished: boo
       </table>
       <p className="calculation">
         Combined balance divided by total supply across all balance locations (
-        {groupDigits(data.denominators.supply)}), and by account trustline balances alone (
+        {data.denominators.supply === null ? 'unavailable, as Horizon’s supply figures are incomplete' : groupDigits(data.denominators.supply)}), and by account trustline balances alone (
         {data.denominators.trustlines === null ? 'not returned' : groupDigits(data.denominators.trustlines)}
         ).{!finished && ' These shares can only rise as more accounts are read, unless balances move.'}
       </p>
