@@ -53,8 +53,6 @@ process, so do not run several copies, and do not use a host that stops the serv
 - On `SIGTERM` the server cancels its requests and exits. Scans in progress are lost. An open page
   notices, says so, and starts small scans again.
 - Logs go to standard output: each scan, each failed or slow Horizon request, and a summary each minute.
-- One visitor can start 120 lookups and scans in 10 minutes. The address comes from the last entry of
-  `X-Forwarded-For`, and only when the connection itself comes from a private address.
 
 ## Checks
 

@@ -8,7 +8,6 @@ import { getAssetRecord, investigateAsset, LookupError } from './services/asset.
 import { createLimiter } from './horizon/limiter.ts'
 import { createPool } from './jobs/pool.ts'
 import { createJobRegistry } from './jobs/registry.ts'
-import { createVisitorLimit, visitorOf } from './visitors.ts'
 import { isPublicKey } from '../shared/strkey.ts'
 import { createAccountJob } from './services/account/job.ts'
 import { createScan } from './services/holders/scan.ts'
@@ -66,7 +65,6 @@ export function createApi(client?: HorizonGet & Partial<HorizonClient>, { log }:
   // One limiter for every job keeps the total load on Horizon bounded.
   const limiter = createLimiter()
   const pool = createPool({ log, waiting: () => get.status?.().waiting ?? null })
-  const allow = createVisitorLimit()
   const assetKey = (asset: AssetId) => `${asset.code}:${asset.issuer}`
   const holders = createJobRegistry<AssetId, ScanProgress, HolderAnalysis>({
     pool,
@@ -188,12 +186,6 @@ export function createApi(client?: HorizonGet & Partial<HorizonClient>, { log }:
         fields: input.errors,
       }
       sendJson(res, 400, { error })
-      return true
-    }
-    // Pausing and reading a job cost Horizon nothing.
-    const costly = url.pathname === '/api/asset' || (req.method === 'POST' && !url.pathname.endsWith('/pause'))
-    if (costly && !allow(visitorOf(req))) {
-      sendJson(res, 429, { error: { code: 'busy', message: 'You have started a lot of lookups in a short time. Please wait a few minutes and try again.' } })
       return true
     }
     try {
