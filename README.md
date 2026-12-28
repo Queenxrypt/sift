@@ -98,6 +98,10 @@ server.
 - When Horizon asks SIFT to wait, every request waits. If it does not say for how long, SIFT waits 30
   seconds, then 60, then 120. The page says what it is waiting for.
 - One request may take 45 seconds over all its attempts. Pausing cancels requests at once.
+- When requests keep failing, a scan keeps what it has read and tries again by itself after 5, 10, 20, 40
+  and 80 seconds, then every two minutes, 8 times in all. Each try is one request, and counts like any
+  other. After the last try the scan pauses, and **Resume** carries on from there. A wait of over 10
+  minutes asked for by Horizon also pauses it.
 - Everyone who opens an asset shares its scans. A finished scan can be repeated after 10 minutes.
 - Finished scans are kept up to about 200 MB or 20 of each kind. The ones read longest ago go first.
 

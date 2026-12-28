@@ -40,6 +40,7 @@ export interface ScanOptions {
   /** Reads Horizon's current supply figures. */
   readSupply: (options?: RequestOptions) => Promise<Supply>
   idleMs?: number
+  recoveryMs?: number[]
 }
 
 export function describeAccount(record: HorizonAccount, asset: AssetId) {
@@ -65,7 +66,7 @@ export function describeAccount(record: HorizonAccount, asset: AssetId) {
 }
 
 export async function createScan(options: ScanOptions) {
-  const { get, limiter, asset, readSupply, idleMs } = options
+  const { get, limiter, asset, readSupply, idleMs, recoveryMs } = options
   const assetKey = `${asset.code}:${asset.issuer}`
   const startSupply = await readSupply()
   let latestSupply = startSupply
@@ -156,7 +157,7 @@ export async function createScan(options: ScanOptions) {
     }
 
     const stuck = length >= size && task.cursor === from
-    if (stuck) throw new HorizonError('upstream', 'Horizon repeated a page.', HORIZON_URL, 0)
+    if (stuck) throw new HorizonError('upstream', 'Horizon repeated a page.', HORIZON_URL, 0, { permanent: true })
     const done = length < size || (task.end !== null && task.cursor >= task.end)
     return { healthy, done }
   }
@@ -166,6 +167,7 @@ export async function createScan(options: ScanOptions) {
     owner: assetKey,
     step,
     idleMs,
+    recoveryMs,
     async onDrained() {
       // Balances moved while the scan ran, so compare against current figures.
       try {
@@ -197,6 +199,9 @@ export async function createScan(options: ScanOptions) {
     get state() {
       return runner.state
     },
+    get recovery() {
+      return runner.recovery
+    },
     snapshot(): StartedJob<ScanProgress, HolderAnalysis> {
       runner.touch()
       const { state, pauseReason, failedCount, lastError } = runner
@@ -210,7 +215,7 @@ export async function createScan(options: ScanOptions) {
 
       // Never less than the hourly request limit allows.
       const secondsRemaining =
-        state === 'running' && remaining !== null && seconds > 3 && rate > 0
+        state === 'running' && !runner.recovery && remaining !== null && seconds > 3 && rate > 0
           ? Math.max(Math.ceil(remaining / rate), minimumSeconds(estimateRequests(remaining)))
           : null
 

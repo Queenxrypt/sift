@@ -216,7 +216,7 @@ function harness(world: World) {
     else body = world.account ?? accountRecord(world.balance ?? '0')
     return { body: body as never, url: path, retries: 0, retrievedAt: '2026-12-26T00:00:00.000Z', latestLedger: world.ledger ?? 1_000_000 }
   }
-  const job = createAccountJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, account: 'ME' })
+  const job = createAccountJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, account: 'ME', recoveryMs: [] })
   return { job, requested, limits }
 }
 

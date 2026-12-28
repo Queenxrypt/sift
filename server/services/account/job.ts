@@ -46,6 +46,7 @@ export interface AccountOptions {
   asset: AssetId
   account: string
   idleMs?: number
+  recoveryMs?: number[]
   /** False skips checking the largest transfers, when only the history is needed. */
   verifyLargest?: boolean
 }
@@ -53,7 +54,7 @@ export interface AccountOptions {
 const codeOf = (key: string) => (key === 'native' ? 'XLM' : key.split(':')[0]!)
 
 export function createAccountJob(options: AccountOptions) {
-  const { get, limiter, asset, account, idleMs } = options
+  const { get, limiter, asset, account, idleMs, recoveryMs } = options
   const assetKey = `${asset.code}:${asset.issuer}`
   const activity = createActivity(account, assetKey)
   const history: Extract<Task, { kind: 'history' }> = { kind: 'history' }
@@ -234,6 +235,7 @@ export function createAccountJob(options: AccountOptions) {
     limiter,
     owner: assetKey,
     idleMs,
+    recoveryMs,
     step,
     tolerate(task) {
       const gap = MISSING[task.kind]
@@ -266,8 +268,13 @@ export function createAccountJob(options: AccountOptions) {
     get state() {
       return runner.state
     },
-    get rateLimited() {
-      return runner.state === 'paused' && runner.lastErrorKind === 'rate_limited'
+    get recovery() {
+      return runner.recovery
+    },
+    /** Why the job stopped, if the cause was the connection or a rate limit, not this account. */
+    get outage() {
+      const failure = runner.state === 'paused' ? runner.lastFailure : null
+      return failure?.kind === 'network' || failure?.kind === 'rate_limited' ? failure : null
     },
     snapshot(): StartedJob<AccountProgress, AccountInvestigation> {
       runner.touch()

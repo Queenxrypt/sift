@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { TradingAnalysis } from '../../shared/trading.ts'
 import { HorizonError, type HorizonGet } from '../../server/horizon/client.ts'
 import { createLimiter } from '../../server/horizon/limiter.ts'
 import type { HorizonTrade } from '../../server/horizon/types.ts'
@@ -78,7 +79,7 @@ interface World {
   before?: (path: string, params: Record<string, string>) => void
 }
 
-function harness(world: World, options: { olderPages?: number } = {}) {
+function harness(world: World, options: { olderPages?: number; recoveryMs?: number[] } = {}) {
   const requested: string[] = []
   const older: string[] = []
   const get: HorizonGet = async (path, params = {}) => {
@@ -135,7 +136,7 @@ function harness(world: World, options: { olderPages?: number } = {}) {
     else assert.fail(path)
     return { body: body as never, url: path, retries: 0, retrievedAt: NOW.toISOString(), latestLedger: 9 }
   }
-  const job = createTradingJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, now: NOW, ...options })
+  const job = createTradingJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, now: NOW, recoveryMs: [], ...options })
   return { job, get, requested, older }
 }
 
@@ -429,6 +430,40 @@ test('failures, malformed pages, pauses and resumes keep the count exact', async
   const book = made.job.orderBook()
   assert.equal(made.job.state, 'finished')
   assert.deepEqual([book.trades, book.matches[0]!.out.trades, book.matches[0]!.back.trades, book.unread.length], [850, 425, 425, 0])
+})
+
+test('an outage at any point changes nothing in the result', async () => {
+  const world = {
+    pools: ['native', EURC],
+    selling: ['native'],
+    trades: [...cover('native'), ...twoWay('native', 1, 450), ...cover(EURC), ...twoWay(EURC, 1, 20, 'C', 'D')],
+  }
+  const whole = await settle(world)
+  assert.equal(whole.job.state, 'finished')
+  const total = whole.requested.length
+  for (let from = 0; from < total; from += 3) {
+    let calls = 0
+    const { job } = harness({
+      ...world,
+      before() {
+        const call = calls++
+        if (call >= from && call < from + 14) throw new HorizonError('network', 'Could not connect to Horizon.', '', 2)
+      },
+    }, { recoveryMs: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] })
+    job.start()
+    await job.settled()
+    const { state, section } = job.snapshot()
+    assert.equal(state, 'finished', String(from))
+    // Which source names a pair first, and the order of equal trades, depend on the order of replies.
+    const settled = (data: TradingAnalysis) => ({
+      ...data,
+      discovery: data.discovery.map((row) => ({ ...row, newPairs: null })),
+      pairs: data.pairs.map((pair) => ({ ...pair, sources: pair.sources.toSorted() })),
+      largest: data.largest.map((one) => one.amount),
+    })
+    assert.deepEqual(settled(section.data!), settled(whole.data()), String(from))
+    assert.deepEqual(section.coverage.errors, [], String(from))
+  }
 })
 
 test('a rate limit pauses the older read, and resuming completes it', async () => {

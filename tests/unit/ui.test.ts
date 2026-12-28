@@ -166,6 +166,10 @@ test('a scan that is not moving says why, and when it will continue', async () =
   assert.match(await waiting('budget', 1500), /share of Horizon requests for this hour.*about 25 minutes/)
   assert.match(await waiting('retrying'), /trying it again/)
   assert.match(await waiting('slow'), /longer than usual/)
+  const recovering = (seconds: number | null) => show({ state: 'running', waiting: { reason: 'recovering', seconds, attempt: 3, attempts: 8 } })
+  assert.match(await recovering(20), /read so far is kept, and SIFT will try again by itself in 20 seconds \(try 3 of 8\).*Pause scan/)
+  assert.match(await recovering(null), /is trying again now \(try 3 of 8\)/)
+  assert.match(await show({ state: 'paused', pauseReason: 'errors' }), /Paused because Horizon requests kept failing. Everything read so far is kept.*Resume scan/)
   assert.doesNotMatch(await show({ state: 'running', waiting: null }), /continue by itself|longer than usual/)
   // A wait that belongs to other scans is not shown on one that is paused.
   assert.doesNotMatch(await show({ state: 'paused', pauseReason: 'user', waiting: { reason: 'slow', seconds: null } }), /longer than usual/)

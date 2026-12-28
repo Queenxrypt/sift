@@ -162,13 +162,14 @@ export interface TradingOptions {
   limiter: Limiter
   asset: AssetId
   idleMs?: number
+  recoveryMs?: number[]
   now?: Date
   olderPages?: number
   maxBytes?: number
 }
 
 export function createTradingJob(options: TradingOptions) {
-  const { get, limiter, asset, idleMs, now = new Date(), olderPages = OLDER_PAGES, maxBytes = MAX_BYTES } = options
+  const { get, limiter, asset, idleMs, recoveryMs, now = new Date(), olderPages = OLDER_PAGES, maxBytes = MAX_BYTES } = options
   const assetKey = `${asset.code}:${asset.issuer}`
   const recentFrom = thirtyDayStart(now)
   const startedAt = now.toISOString()
@@ -375,7 +376,7 @@ export function createTradingJob(options: TradingOptions) {
       const rows: TradeRow[] = []
       for (const trade of items) {
         if (trade.trade_type !== 'orderbook' || !trade.base_account || !trade.counter_account) {
-          throw new HorizonError('upstream', 'Horizon returned an unexpected trade record.', '/trades', 0)
+          throw new HorizonError('upstream', 'Horizon returned an unexpected trade record.', '/trades', 0, { permanent: true })
         }
         if (!isOlder(trade.paging_token, cursor)) continue
         cursor = trade.paging_token
@@ -388,7 +389,7 @@ export function createTradingJob(options: TradingOptions) {
         })
       }
       if (items.length === PAGE_SIZE && rows.length === 0) {
-        throw new HorizonError('upstream', 'Horizon repeated a page.', '/trades', 0)
+        throw new HorizonError('upstream', 'Horizon repeated a page.', '/trades', 0, { permanent: true })
       }
       for (const row of rows) addToBook(pair, row)
       book.cursor = cursor
@@ -547,13 +548,10 @@ export function createTradingJob(options: TradingOptions) {
     limiter,
     owner: assetKey,
     idleMs,
+    recoveryMs,
     step,
-    tolerate(task, error) {
-      if (task.kind === 'older') {
-        // Without a connection every pair would fail, so the scan pauses instead.
-        if (error.kind === 'network') return false
-        return ++task.pair.book.failures >= OLDER_ATTEMPTS
-      }
+    tolerate(task) {
+      if (task.kind === 'older') return ++task.pair.book.failures >= OLDER_ATTEMPTS
       if (task.kind === 'sample') return true
       if (task.kind === 'operation') {
         // These trades stay "unchecked" rather than being guessed at.
@@ -778,6 +776,9 @@ export function createTradingJob(options: TradingOptions) {
     settled: runner.settled,
     get state() {
       return runner.state
+    },
+    get recovery() {
+      return runner.recovery
     },
     snapshot(): StartedJob<TradingProgress, TradingAnalysis> {
       runner.touch()

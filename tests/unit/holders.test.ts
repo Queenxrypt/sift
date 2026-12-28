@@ -65,7 +65,7 @@ interface World {
 }
 
 /** Pages the way Horizon does: ascending keys strictly above the cursor. */
-function harness(world: World, options: { idleMs?: number } = {}) {
+function harness(world: World, options: { idleMs?: number; recoveryMs?: number[] } = {}) {
   const sorted = world.accounts.toSorted((a, b) => (a.account_id < b.account_id ? -1 : 1))
   const total = sumAmounts(sorted.map((item) => item.balances[1]!.balance))
   const requested: string[] = []
@@ -100,6 +100,7 @@ function harness(world: World, options: { idleMs?: number } = {}) {
     limiter: createLimiter({ cooldownMs: 0 }),
     asset,
     readSupply: async () => supply,
+    recoveryMs: [],
     ...options,
   })
   return { scan, total, requested, limits }
@@ -247,6 +248,29 @@ test('stops after repeated failures and can recover', async () => {
   await scan.settled()
   assert.equal(scan.state, 'finished')
   assert.equal(dataOf(scan.snapshot()).trustlinesFound, 2_000)
+})
+
+test('an outage part-way changes nothing in the result', async () => {
+  const whole = await finish({ accounts: many(3_000), pools: [] })
+  for (const from of [0, 7, 25]) {
+    let calls = 0
+    const { scan: pending, requested } = harness({
+      accounts: many(3_000),
+      pools: [],
+      before: () => {
+        const call = calls++
+        if (call >= from && call < from + 12) throw new HorizonError('network', 'Could not connect to Horizon.', '', 2)
+      },
+    }, { recoveryMs: [1, 1, 1, 1, 1, 1, 1, 1] })
+    const scan = await pending
+    scan.start()
+    await scan.settled()
+    const snapshot = scan.snapshot()
+    assert.ok(snapshot.state === 'finished')
+    assert.deepEqual(dataOf(snapshot), whole.data)
+    assert.deepEqual([snapshot.section.coverage.status, snapshot.section.coverage.errors], ['complete', []])
+    assert.equal(new Set(requested).size, requested.length)
+  }
 })
 
 test('an unreadable amount never causes earlier records to be recounted', async () => {

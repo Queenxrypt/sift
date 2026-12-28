@@ -128,6 +128,7 @@ test('a request that times out gets one more try, at the back of the queue', asy
   const order: string[] = []
   const runner = createRunner<string>({
     limiter: createLimiter({ start: 1, max: 1 }),
+    recoveryMs: [],
     step: async (task) => {
       order.push(task)
       if (task === 'hung') throw new HorizonError('timeout', 'Late.', '', 2)

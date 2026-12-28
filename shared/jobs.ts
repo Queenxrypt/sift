@@ -16,11 +16,20 @@ export function minimumSeconds(requests: number): number {
   return fullHours * 3600 + Math.ceil((requests - fullHours * perHour) / REQUESTS_PER_SECOND)
 }
 
-/** Why nothing seems to be happening. Requests are shared, so this affects every scan. */
+/**
+ * Waits before each automatic try after Horizon requests keep failing. After the
+ * last, about nine minutes of waiting in all, the scan pauses until resumed.
+ */
+export const RECOVERY_SECONDS = [5, 10, 20, 40, 80, 120, 120, 120]
+
+/** Why nothing seems to be happening. Requests are shared, so most of these affect every scan. */
 export interface Waiting {
-  reason: 'rate_limited' | 'budget' | 'retrying' | 'slow'
+  reason: 'rate_limited' | 'budget' | 'retrying' | 'slow' | 'recovering'
   /** Time until requests continue, when it is known. */
   seconds: number | null
+  /** Which automatic try comes next, or is under way, when recovering. */
+  attempt?: number
+  attempts?: number
 }
 
 /** Long-running work on the server, with whatever it has found so far. */

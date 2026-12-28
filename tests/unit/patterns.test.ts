@@ -464,13 +464,14 @@ test('says when missing supply left part of a rule out', () => {
 
 // The job: which accounts it reads, and how it checks what it cites.
 const HOLDER = 'GHOLDER'
-function jobWith(options: { failAccount?: boolean; failVerify?: boolean; limited?: boolean; slowMs?: number; idleMs?: number } = {}) {
+function jobWith(options: { failAccount?: boolean; failVerify?: boolean; limited?: boolean; slowMs?: number; idleMs?: number; down?: (call: number) => boolean; recoveryMs?: number[] } = {}) {
   const requested: string[] = []
   const TEST = { asset_type: 'credit_alphanum4', asset_code: 'TEST', asset_issuer: ISSUER }
   const id = String((60_000_000n << 32n) + 1n)
   const when = at('2026-12-20')
   const get: HorizonGet = async (path, params = {}) => {
     requested.push(path)
+    if (options.down?.(requested.length)) throw new HorizonError('network', 'Could not connect to Horizon.', path, 2)
     if (options.limited) throw new HorizonError('rate_limited', 'Wait.', path, 0)
     if (options.slowMs) await new Promise((resolve) => setTimeout(resolve, options.slowMs))
     if (options.failAccount && path.startsWith(`/accounts/${HOLDER}`)) throw new HorizonError('timeout', 'No response.', path, 2)
@@ -487,7 +488,7 @@ function jobWith(options: { failAccount?: boolean; failVerify?: boolean; limited
     return { body: body as never, url: path, retries: 0, retrievedAt: NOW.toISOString(), latestLedger: 61_000_000 }
   }
   const holders = { state: 'finished', pauseReason: null, progress: {}, section: { data: holdersOf([[HOLDER, 600]])!.data, coverage: { status: 'complete', retrievedAt: NOW.toISOString() }, notes: [] } } as unknown as HolderScan
-  const job = createPatternJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, supply: supplyWith(1000), holders, trading: null, now: NOW, idleMs: options.idleMs })
+  const job = createPatternJob({ get, limiter: createLimiter({ cooldownMs: 0 }), asset, supply: supplyWith(1000), holders, trading: null, now: NOW, idleMs: options.idleMs, recoveryMs: options.recoveryMs ?? [] })
   return { job, requested, options }
 }
 
@@ -519,6 +520,35 @@ test('a rate limit pauses the analysis, and resuming loses no account', async ()
   const { state, section } = job.snapshot()
   assert.equal(state, 'finished')
   assert.ok(section.data!.accounts.every((one) => one.read))
+})
+
+test('an outage drops no account and no evidence, and one recovery serves them all', async () => {
+  const whole = jobWith()
+  whole.job.start()
+  await whole.job.settled()
+  const expected = whole.job.snapshot().section.data!
+  for (let from = 1; from <= whole.requested.length; from++) {
+    const { job, requested } = jobWith({ down: (call) => call >= from && call < from + 14, recoveryMs: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] })
+    job.start()
+    await job.settled()
+    const { state, section } = job.snapshot()
+    assert.equal(state, 'finished', String(from))
+    assert.deepEqual(section.data, expected, String(from))
+    assert.deepEqual(section.coverage.errors, [])
+    assert.ok(requested.length < whole.requested.length + 14 + 12, String(requested.length))
+  }
+
+  // Past the last try it pauses, and resuming still finds everything.
+  let down = true
+  const stuck = jobWith({ down: () => down, recoveryMs: [1, 1] })
+  stuck.job.start()
+  await stuck.job.settled()
+  const paused = stuck.job.snapshot()
+  assert.ok(paused.state === 'paused' && paused.pauseReason === 'errors')
+  down = false
+  stuck.job.start()
+  await stuck.job.settled()
+  assert.deepEqual(stuck.job.snapshot().section.data, expected)
 })
 
 test('a long account history is read in full while the report is watched', async () => {

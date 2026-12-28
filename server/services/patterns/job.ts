@@ -38,6 +38,7 @@ export interface PatternOptions {
   holders: HolderScan
   trading: TradingSource | null
   idleMs?: number
+  recoveryMs?: number[]
   now?: Date
 }
 
@@ -51,7 +52,7 @@ const stateOf = (state: string | undefined): InputState =>
  * the histories of the accounts those scans point to.
  */
 export function createPatternJob(options: PatternOptions) {
-  const { get, limiter, asset, supply, holders, trading, idleMs, now = new Date() } = options
+  const { get, limiter, asset, supply, holders, trading, idleMs, recoveryMs, now = new Date() } = options
   const holderData = holders.state === 'not_started' ? null : holders.section.data
   const inputs = { holders: stateOf(holders.state), trading: stateOf(trading?.state), orderBookPages: trading?.orderBook().pages ?? 0 }
   // Taken once, so that a scan still running cannot change results part-way.
@@ -105,8 +106,9 @@ export function createPatternJob(options: PatternOptions) {
   async function readAccount(account: string): Promise<StepResult> {
     // Nobody asks this inner job for progress, so its own idle pause would cut a
     // long history short. It is limited by pages, and this job pauses when unwatched.
+    // This job also does the recovering, so that six accounts do not each retry.
     const { signal } = runner
-    const job = reading.get(account) ?? createAccountJob({ get, limiter, asset, account, idleMs: Infinity, verifyLargest: false })
+    const job = reading.get(account) ?? createAccountJob({ get, limiter, asset, account, idleMs: Infinity, recoveryMs: [], verifyLargest: false })
     reading.set(account, job)
     const settled = async () => {
       signal.addEventListener('abort', job.pause, { once: true })
@@ -125,14 +127,14 @@ export function createPatternJob(options: PatternOptions) {
       job.readOlder()
       await settled()
     }
+    // Kept in `reading`, so the next try carries on from here.
+    if (job.outage) throw job.outage
     reading.delete(account)
     const { section } = job.snapshot()
     track(section.coverage)
     // History already read stays useful if reading further back failed.
     if (job.state !== 'finished' && job.evidence().from === null) {
-      throw job.rateLimited
-        ? new HorizonError('rate_limited', 'Horizon is limiting requests, so account histories could not be read yet.', section.coverage.url, 0)
-        : new HorizonError('timeout', 'An account history could not be read.', section.coverage.url, 0)
+      throw new HorizonError('timeout', 'An account history could not be read.', section.coverage.url, 0)
     }
     accounts.set(account, { account, roles: roles.get(account)!, investigation: section.data!, activity: job.evidence() })
     return { healthy: true, done: true }
@@ -163,6 +165,7 @@ export function createPatternJob(options: PatternOptions) {
   const runner = createRunner<Task>({
     limiter: createLimiter({ start: ACCOUNTS_AT_ONCE, max: ACCOUNTS_AT_ONCE }),
     idleMs,
+    recoveryMs,
     step: (task) => (task.kind === 'account' ? readAccount(task.account) : verify(task.operation)),
     tolerate(task) {
       if (task.kind === 'account') failed.add(task.account)
@@ -198,6 +201,9 @@ export function createPatternJob(options: PatternOptions) {
     settled: runner.settled,
     get state() {
       return runner.state
+    },
+    get recovery() {
+      return runner.recovery
     },
     snapshot(): StartedJob<PatternProgress, PatternAnalysis> {
       runner.touch()

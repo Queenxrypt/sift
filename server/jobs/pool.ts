@@ -9,6 +9,8 @@ export interface RunningJob<P, D> {
   settled(): Promise<void>
   snapshot(): StartedJob<P, D>
   readonly state: 'running' | 'paused' | 'finished'
+  /** Set while the job is trying to reach Horizon again. */
+  readonly recovery?: Waiting | null
   /** Large jobs can take an hour or more, so fewer of them run at once. */
   readonly large?: boolean
   /** Rough memory use in bytes. */
@@ -155,7 +157,12 @@ export function createPool(options: PoolOptions = {}) {
       const job = entry.job.snapshot()
       if (job.state === 'finished') entry.finishedAt ??= now()
       if (entry.launch) return { ...job, state: 'queued', pauseReason: null, ahead: queued.indexOf(entry) }
-      if (job.state === 'running') return { ...job, waiting: waiting() }
+      if (job.state === 'running') {
+        // A limit holds back the next try too, and says how long for.
+        const shared = waiting()
+        const limited = shared?.reason === 'rate_limited' || shared?.reason === 'budget'
+        return { ...job, waiting: limited ? shared : (entry.job.recovery ?? shared) }
+      }
       return entry.idled && job.state === 'paused' ? { ...job, pauseReason: 'idle' } : job
     },
     get counts() {

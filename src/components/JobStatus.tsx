@@ -7,11 +7,11 @@ import { duration, plural } from '../format.ts'
 const PAUSE_TEXT: Record<PauseReason, string> = {
   user: 'Paused. Progress is kept while the SIFT server is running.',
   idle: 'Paused because this report was not open for a few minutes. Progress has been kept, and resuming continues from there.',
-  errors: 'Stopped because Horizon requests kept failing. Resuming continues from where it stopped.',
+  errors: 'Paused because Horizon requests kept failing. Everything read so far is kept, and resuming continues from there.',
 }
 
 /** Says why a running scan is not moving. */
-export function waitingText({ reason, seconds }: Waiting): string {
+export function waitingText({ reason, seconds, attempt, attempts }: Waiting): string {
   const time = seconds === null ? '' : duration(seconds)
   switch (reason) {
     case 'rate_limited':
@@ -22,6 +22,8 @@ export function waitingText({ reason, seconds }: Waiting): string {
       return 'A Horizon request failed, so SIFT is trying it again.'
     case 'slow':
       return 'Horizon is taking longer than usual to answer. SIFT is still waiting.'
+    case 'recovering':
+      return `Horizon requests are failing. Everything read so far is kept, and SIFT ${seconds ? `will try again by itself in ${time}` : 'is trying again now'} (try ${attempt} of ${attempts}).`
   }
 }
 

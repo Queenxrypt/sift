@@ -117,6 +117,19 @@ test('pausing a scan cancels the request it is waiting for', async (t) => {
   assert.ok(Date.now() - from < 1000)
 })
 
+test('a scan that is recovering says so through the API, and can be paused', async (t) => {
+  const { job, until } = await serve(t, (path) => { if (path !== '/assets') throw new HorizonError('network', 'Could not connect to Horizon.', '', 2) })
+  await job('holders/start', 'POST')
+  let body = (await job('holders')).body
+  for (let i = 0; i < 100 && !body.waiting; i++) body = (await job('holders')).body
+  assert.equal(body.state, 'running')
+  assert.deepEqual({ ...body.waiting, seconds: 0 }, { reason: 'recovering', seconds: 0, attempt: 1, attempts: 8 })
+  assert.ok(body.waiting.seconds >= 1 && body.waiting.seconds <= 5)
+  assert.equal(body.progress.secondsRemaining, null)
+  await job('holders/pause', 'POST')
+  assert.equal((await until('holders', 'paused')).pauseReason, 'user')
+})
+
 test('scans beyond the limit are queued, and account pages are not held up', async (t) => {
   const { job } = await serve(t, (path, options) => path === '/accounts' && new Promise((_resolve, reject) => {
     options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason))

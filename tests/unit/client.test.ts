@@ -68,6 +68,7 @@ test('a rate limit pauses a job instead of dropping its optional work', async ()
   const done: string[] = []
   const runner = createRunner<string>({
     limiter: createLimiter({ cooldownMs: 0 }),
+    recoveryMs: [],
     tolerate: () => true,
     step: async (task) => {
       if (blocked) throw new HorizonError('rate_limited', 'Wait.', '', 0)

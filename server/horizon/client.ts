@@ -9,13 +9,19 @@ export class HorizonError extends Error {
   readonly kind: HorizonErrorKind
   readonly url: string
   readonly retries: number
+  /** True when asking again later cannot help. */
+  readonly permanent: boolean
+  /** How long Horizon asked SIFT to wait, when that is why the request failed. */
+  readonly waitMs: number
 
-  constructor(kind: HorizonErrorKind, message: string, url: string, retries: number) {
+  constructor(kind: HorizonErrorKind, message: string, url: string, retries: number, { permanent = false, waitMs = 0 } = {}) {
     super(message)
     this.name = 'HorizonError'
     this.kind = kind
     this.url = url
     this.retries = retries
+    this.permanent = permanent
+    this.waitMs = waitMs
   }
 }
 
@@ -92,7 +98,7 @@ function retryAfterMs(value: string | null, now: number): number {
 }
 
 /** Stops waiting, and clears its timer, as soon as the signal aborts. */
-const pause = (ms: number, signal?: AbortSignal) =>
+export const pause = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason)
     const cancel = () => {
@@ -160,7 +166,7 @@ export function createHorizonClient(options: HorizonOptions = {}): HorizonClient
       for (let wait = blockedUntil - now(); wait > 0; wait = blockedUntil - now()) {
         if (limitWait + wait > maxWaitMs) {
           const message = `Horizon’s rate limit was reached, and it needs a wait of ${Math.ceil(wait / 1000)} seconds.`
-          throw new HorizonError('rate_limited', message, url, retries)
+          throw new HorizonError('rate_limited', message, url, retries, { waitMs: wait })
         }
         limitWait += wait
         await sleep(wait, signal)
@@ -212,8 +218,9 @@ export function createHorizonClient(options: HorizonOptions = {}): HorizonClient
         if (response.status === 429) {
           return { error: new HorizonError('rate_limited', 'Horizon rate limit reached.', url, retries), limited }
         }
-        const error = new HorizonError('upstream', `Horizon returned HTTP ${response.status}.`, url, retries)
-        if (response.status < 500) throw error
+        const permanent = response.status < 500
+        const error = new HorizonError('upstream', `Horizon returned HTTP ${response.status}.`, url, retries, { permanent })
+        if (permanent) throw error
         return { error, limited }
       } catch (cause) {
         if (cause instanceof HorizonError) throw cause
