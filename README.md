@@ -1,256 +1,215 @@
 # SIFT
 
-SIFT investigates classic Stellar assets using public Stellar Mainnet records. Enter an asset code
-and issuer public key to get a report that shows its sources and coverage.
+[![Check](https://github.com/Queenxrypt/sift/actions/workflows/check.yml/badge.svg)](https://github.com/Queenxrypt/sift/actions/workflows/check.yml)
 
-It uses the free public Horizon API at `https://horizon.stellar.org`. No API key, database, account
-or wallet is needed.
+**See how a Stellar asset is distributed, who trades it, and what the on-chain records reveal.**
 
-## Run it
+Enter an asset code and issuer to examine its holders, trading activity, and the accounts involved. SIFT brings those records into one investigation, with evidence behind each finding and clear limits on what the available data can establish.
 
-Requires Node.js 24 or later.
+[Open SIFT](https://sift-production-6591556b.up.railway.app) · [Open the saved CLPX report](https://sift-production-6591556b.up.railway.app/?example)
 
-```sh
+No registration or wallet connection required. Built for Stellar Hacks: Full Orbit.
+
+![The saved CLPX report showing its capture date, supply, holder distribution, trading activity, coverage, and findings.](.github/images/report.png)
+
+## The problem
+
+An asset's total supply tells you very little on its own. You need to know how that supply is distributed, where the asset is traded, which accounts are active, and whether activity across those accounts reveals patterns worth examining.
+
+That information sits across different parts of Stellar's public ledger. Bringing it together takes work, and interpreting it takes care. A large holder, a busy trading account, or repeated trades between accounts can each have an ordinary explanation.
+
+SIFT brings these records together so researchers, traders, analysts, and Stellar teams can examine an asset's distribution and activity, inspect the evidence, and make their own assessment.
+
+## CLPX case study
+
+CLPX is the Stellar asset used to demonstrate SIFT's investigation capabilities. The figures below come from the saved investigation captured on 27 December 2026 at 15:29 UTC.
+
+| Asset data | Findings from the investigation |
+|---|---|
+| 4,127 accounts hold CLPX | The top ten hold 60.15% of its supply. Another 2,312 accounts hold less than one CLPX each. |
+| 8,984 trades in 30 days | In a sample of 20,000 trades, five accounts took part in 58.38% of the trades examined. |
+| 27 trading pairs | At least 98.62% of the 23,817 trades read individually were path payments. |
+| The largest holder owns 21.91% | That account neither sent nor received CLPX during the available Horizon history, which began on 18 November 2025. |
+
+SIFT also identified 13 pairs of accounts that were repeatedly matched with each other in CLPX trades, with little net change between them.
+
+That pattern can raise questions about possible wash trading. SIFT examined a sample of the underlying operations and found path payments. Stellar's order-matching process can match an account's offer through a path payment, so these records don't establish that either account deliberately traded with the other or knew which account was on the other side.
+
+SIFT reports the pattern, links to the evidence, and explains what the records can and cannot establish.
+
+### Understanding the trade counts
+
+The three trade counts describe different measurements of CLPX trading activity. Their underlying records can overlap:
+
+- 8,984 is the total number of recorded CLPX trades in the 30 days covered by the saved report, across 27 pairs.
+- 20,000 is a sample used to examine trading concentration. It contains the latest 1,000 trades from each of the 20 pairs with the most trades in Horizon's available history.
+- 23,817 is the number of trades read individually for the separate examination of trading activity and path payments.
+
+These figures use different scopes and answer different questions. The samples are not independent, so their percentages should be interpreted only in the context of the records each calculation examines.
+
+## Try SIFT
+
+1. Open the [saved CLPX report](https://sift-production-6591556b.up.railway.app/?example). It loads without waiting for a new scan.
+2. Go to Trading and find **A few accounts take part in most trades**. Select **Show evidence** to inspect the accounts and linked Stellar records.
+3. Open [holder 4](https://sift-production-6591556b.up.railway.app/?example&account=GCOVGEPE23NNRDVRW4A3CBSSW5PNZZ5PSW66ZD56VVENTJS5RLP2Y4GH). This account appears in five findings and is both a large holder and an active trader.
+4. Run a live investigation of CLPX using the button in the app.
+5. Try another asset using this code and issuer:
+
+```text
+USDY:GAJMPX5NBOG6TQFPQGRABJEEB2YE7RFRLUKJDZAZGAD5GFX4J7TADAZ6
+```
+
+## Open a saved report or run a fresh investigation
+
+The saved CLPX report gives you a completed investigation to explore immediately, without waiting for a scan. You can examine its holder distribution, trading activity, account analysis, findings, and supporting evidence.
+
+[Open the saved CLPX report](https://sift-production-6591556b.up.railway.app/?example)
+
+![Saved CLPX investigation showing the report overview and findings.](.github/images/report.png)
+
+Want to investigate another asset? Open SIFT, enter the asset code and issuer, and run an investigation using Stellar Mainnet data.
+
+[Open SIFT and run an investigation](https://sift-production-6591556b.up.railway.app)
+
+![Live CLPX investigation showing the scan in progress.](.github/images/live.png)
+
+## What you can examine
+
+A SIFT report is organised into five areas:
+
+| Section | What it shows |
+|---|---|
+| Supply | How the asset's supply is distributed across accounts, claimable balances, liquidity pools, and contracts. |
+| Holders | The accounts holding the asset, their balances, and how concentrated the supply is among the largest holders. |
+| Trading | The asset's trading pairs, recorded activity, volume, and accounts involved in trades. |
+| Accounts | An account's activity involving the asset, including its balance changes, transactions, and counterparties. |
+| Findings | Patterns detected by SIFT's 19 fixed rules, with supporting records, evidence strength, and possible explanations. |
+
+The report also lets readers open the supporting Stellar records behind individual findings and examine the methods and coverage limits.
+
+| Holders | Trading |
+|---|---|
+| ![CLPX holder distribution, including the top ten, top twenty, and top fifty accounts.](.github/images/holders.png) | ![CLPX trading pairs and trading activity.](.github/images/trading.png) |
+
+![The account page for holder 4, listing the findings that name it.](.github/images/account.png)
+
+## How SIFT presents its findings
+
+Each finding separates what the records show from what that activity might mean.
+
+- **Observed** shows the activity detected in Stellar's records.
+- **Why it matters** explains why the pattern may deserve attention, including ordinary explanations.
+- **Evidence** links to the underlying Stellar records. SIFT checks cited operations against Horizon.
+- **Evidence strength** describes how much supporting data was available for the finding.
+- **Method and limits** explain the rule, its threshold, the period examined, and any gaps in coverage.
+
+SIFT uses 19 fixed rules. Each rule has defined conditions, and the report shows which rules found a pattern and which couldn't establish one.
+
+![A SIFT finding showing its observation, explanation, evidence, and supporting account activity.](.github/images/finding.png)
+
+## How SIFT works
+
+SIFT reads public records from Stellar Mainnet through Horizon, Stellar's public API. It uses those records to examine an asset's supply, holders, trading activity, and related accounts.
+
+The investigation follows these steps:
+
+1. Look up the asset and its issuer.
+2. Retrieve holder balances and identify where the supply sits.
+3. Discover trading pairs and examine available trade records.
+4. Examine relevant account activity and transactions.
+5. Apply the 19 forensic rules and verify the supporting evidence.
+6. Present the results in one report.
+
+Each stage uses Stellar's public ledger data. SIFT doesn't require users to connect a wallet or sign transactions.
+
+```mermaid
+flowchart LR
+  A[Look up asset, issuer and supply] --> B[Read every holder]
+  A --> C[Find pairs and read trades]
+  B --> D[Read key accounts]
+  C --> D
+  D --> E[Apply 19 rules and confirm citations]
+  E --> F[Report]
+```
+
+## Stellar data and infrastructure
+
+SIFT integrates with Stellar Mainnet through the public Horizon API. It retrieves on-chain data about classic assets, issuers, holders, trading activity, accounts, and transactions to generate its investigation reports.
+
+| Stellar records | Used to examine |
+|---|---|
+| Assets and accounts | Asset details, issuer information, and supply |
+| Trustlines | Holder accounts and balances |
+| Offers and liquidity pools | Trading pairs and liquidity |
+| Trades and trade aggregations | Trading activity and volume |
+| Effects and operations | Account activity, transfers, counterparties, and supporting evidence |
+
+All investigations use public Mainnet data. SIFT doesn't require a wallet connection, user API key, or paid data provider.
+
+## Data coverage and limitations
+
+SIFT works with the records available through the public Stellar Horizon API. Its findings depend on the coverage and history of those records.
+
+- **Trading and Findings are marked partial.** SIFT cannot guarantee that every historical trading pair or transfer has been discovered.
+- **History is limited.** The available Horizon records may not cover an asset's entire lifetime.
+- **Contract swaps aren't fully captured.** Swaps carried out inside smart contracts aren't captured in Horizon's trade records. Contract-held balances may still appear in supply totals.
+- **Some trading analysis uses samples.** The report identifies the periods and records examined.
+- **An account isn't necessarily a person.** An account may belong to an exchange or another service holding assets for many users.
+- **Classic Stellar assets only.** SIFT currently supports classic assets on Stellar Mainnet.
+
+The report displays coverage information alongside its findings so users can see which records were examined and where gaps remain.
+
+## Run SIFT locally
+
+You need Node.js 24 or later.
+
+Clone the repository and install the dependencies:
+
+```bash
+git clone https://github.com/Queenxrypt/sift.git
+cd sift
 npm install
 npm run dev
 ```
 
-Open http://localhost:5173. This one command runs both the interface and the API.
+The development server starts at `http://localhost:5173`.
 
-To try it, look up USDC:
+To run the production build:
 
-```
-USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN
-```
-
-Pasting that form into either field fills both. Lookups can be linked to with `?asset=CODE:ISSUER`.
-
-For a production build:
-
-```sh
+```bash
 npm run build
 npm start
 ```
 
-This serves http://127.0.0.1:3000. Set `PORT` or `HOST` to change it.
+SIFT runs as a single server process. Investigation data is held in memory, so the server needs to stay running while scans are in progress.
 
-## The example report
-
-The landing page links to a finished CLPX investigation, also at `?example`. It is a real one:
-`npm run capture:example` runs SIFT's own API against Mainnet and saves the replies unchanged in
-`src/example/`. The report states when it was captured. Opening it reads those files only, so it
-makes no Horizon request and works while scans are busy.
-
-## Host it
-
-SIFT needs one always-running Node.js process, with about 1 GB of memory. Scans live in that
-process, so do not run several copies, and do not use a host that stops the server between requests.
-
-- Build with `npm ci && npm run build`, and start with `npm start`.
-- Set `HOST=0.0.0.0` if the host's proxy connects from outside the machine. Most set `PORT` themselves.
-- Use `/api/health` as the health check. It also reports running scans and Horizon use, and never
-  calls Horizon.
-- On `SIGTERM` the server cancels its requests and exits. Scans in progress are lost. An open page
-  notices, says so, and starts small scans again.
-- Logs go to standard output: each scan, each failed or slow Horizon request, and a summary each minute.
-
-## Checks
+### Tests and checks
 
 | Command | Purpose |
-| --- | --- |
-| `npm run typecheck` | TypeScript |
-| `npm run lint` | oxlint |
-| `npm test` | Unit tests, no network |
-| `npm run test:mainnet` | Live tests against Mainnet Horizon, about 4,000 requests |
-| `npm run capture:example` | Reads CLPX again for the example report |
+|---|---|
+| `npm test` | Runs 214 unit tests without network requests. |
+| `npm run typecheck` | Checks TypeScript types. |
+| `npm run lint` | Checks code quality. |
+| `npm run test:mainnet` | Runs integration tests against Stellar Mainnet. |
+| `npm run capture:example` | Runs the CLPX investigation and updates the saved example report. |
 
-## What works now
+## Project structure
 
-- Input validation, including the issuer key checksum.
-- Asset lookup: code, issuer, type, contract ID and issuer control flags.
-- Supply split across trustlines, claimable balances, liquidity pools and contracts.
-- Issuer account details.
-- Holder discovery: every trustline is read, with no fixed limit. Shows positive and zero balances,
-  the 50 largest accounts, top 10, 20 and 50 concentration, and balance distribution.
-- Trading pairs found from Mainnet records, with trades, volume, monthly activity, active accounts
-  and largest trades. Path payments are kept apart from order-book offers.
-- Account investigation: select any account address to see its balances, signers, creation, transfers,
-  counterparties, repeated transfers, activity over time, pools and contract calls.
-- Findings: 19 fixed rules look for patterns in holders, trading, transfers and account behaviour, and
-  connect them. Each finding shows its evidence, method, threshold, period, evidence strength and limits.
-- A summary of the whole investigation, with the coverage of each section.
-- Liquidity pools listed separately, and holder totals checked against Horizon's supply figures.
-- Source, scope, ledger, retries, errors and coverage status for each section.
-
-Supply figures are Horizon's own aggregates. The total is not a circulating supply figure.
-
-## Limits on Horizon requests
-
-Horizon documents a limit of 3,600 requests an hour for one IP address, so one budget covers the whole
-server.
-
-- Every request counts, including retries. At most 20 are sent in a second, and 3,600 in any hour.
-- 360 of those are kept for asset lookups, which also go ahead of scans.
-- Investigations take turns, so a large one does not hold up a small one.
-- At most 6 scans run at once, 2 of them large. The rest are queued and start by themselves.
-- When Horizon asks SIFT to wait, every request waits. If it does not say for how long, SIFT waits 30
-  seconds, then 60, then 120. The page says what it is waiting for.
-- One request may take 45 seconds over all its attempts. Pausing cancels requests at once.
-- When requests keep failing, a scan keeps what it has read and tries again by itself after 5, 10, 20, 40
-  and 80 seconds, then every two minutes, 8 times in all. Each try is one request, and counts like any
-  other. After the last try the scan pauses, and **Resume** carries on from there. A wait of over 10
-  minutes asked for by Horizon also pauses it.
-- Everyone who opens an asset shares its scans. A finished scan can be repeated after 10 minutes.
-- Finished scans are kept up to about 200 MB or 20 of each kind. The ones read longest ago go first.
-
-The count starts again when the server restarts, and it cannot see other programs on the same address.
-
-## How holder scans work
-
-Horizon's `/accounts?asset=` returns up to 200 accounts per page, ordered by account key. It cannot
-sort by balance, so finding the largest holders means reading every trustline.
-
-- The key space is split into ranges that are read in parallel, starting at 4 requests at a time, up to 12. The
-  number rises while Horizon is healthy and halves when requests fail or need a retry.
-- Only running totals and the 50 largest accounts are kept, so memory does not grow with the number
-  of holders. The browser receives only that summary.
-- Scans of up to 60 requests (12,000 trustlines) start on their own. Larger ones show an estimate
-  and wait for you to start them. There is no upper limit.
-- Scans can be paused and resumed. Progress survives a page reload but not a server restart. A scan
-  pauses after two and a half minutes if no page is watching it.
-- Pages shrink to 50 or 20 accounts where accounts are very large, as big replies block the server.
-- Before a scan finishes, results are marked partial. A rank is shown as settled only when the
-  balance still to be read is smaller than that holding.
-
-Known limits:
-
-- Horizon has no endpoint that lists contract holders, so contracts appear as a total and a count.
-- Claimable balances are also shown as a total only.
-- Pages are read over time, not from a single ledger, so small differences are normal for an asset
-  that is being traded.
-
-## How trading scans work
-
-Horizon's `/trades` needs both assets of a pair, so SIFT first finds the pairs. It uses no preset list.
-
-1. Current pairs come from every open offer (`/offers`) and every pool (`/liquidity_pools`).
-2. Past pairs come from the recent effects of the issuer and up to 50 of the busiest accounts.
-   Horizon's own trade list for an account is not used, as it times out for busy ones.
-3. Each pair's latest trades are read one by one, up to 1,000. For busier pairs, totals come from
-   `/trade_aggregations`, which covers all the history Horizon keeps.
-4. For those busier pairs, order-book trades are then read further back, to find accounts that were
-   matched repeatedly. One scan reads at most 300 extra pages. Pairs take turns, smallest first, and
-   the rest is read only if you choose "Read older trades". Older trades are added to running totals
-   and are not stored.
-
-How trades are classified:
-
-- Trades with a liquidity pool are always path payments, as no other operation can use a pool.
-- Order-book trades can be offers or path payments. The trade record often cannot show which, so
-  SIFT looks up the operation, for up to 100 operations in each pair. The rest are shown as not
-  checked.
-
-Known limits:
-
-- The section is always marked partial, because no free source can prove that every past pair was
-  found. The report shows what each source contributed.
-- Swaps inside smart contracts are not in Horizon's trade records.
-- Trade types, active accounts and largest trades cover only the trades read one by one.
-- Scans start on their own for assets in up to 100 pools. Others wait for you to start them.
-
-## How account investigation works
-
-Two lists are read for the account, newest first, and joined by operation ID:
-
-- `/accounts/{id}/operations` gives the type, the other party and the transaction hash.
-- `/accounts/{id}/effects` gives the exact balance change. It also shows the account's own offers
-  being filled by others, which the operations list leaves out.
-
-An operation is counted only once both lists have passed it, so every figure covers the same period.
-The first read is 10 pages. **Read older activity** adds 20 more each time.
-
-The result checks itself: current balance minus net flow gives the balance before the period. For an
-account read from its creation that must be zero, and the report says whether it is.
-
-- The 10 largest transfers are each looked up again and checked against their transaction.
-- A transfer is called repeated when the same amount goes to or comes from the same account at least
-  three times.
-- Creation details appear only for accounts created within the history Horizon keeps.
-- Contracts that an account calls are listed, but a contract itself cannot be investigated yet.
-- Accounts can be linked to with `?asset=CODE:ISSUER&account=G…`.
-
-## How findings work
-
-Once the holder and trading scans finish, SIFT reads the histories of the accounts they point to: the
-issuer, the 10 largest holders, up to 10 of the most active traders, and up to 5 outside accounts that
-dealt with several of those. It then applies the rules in `server/services/patterns/`.
-
-- Rules are fixed and make no requests, so the same records always give the same findings.
-- Each finding separates what was **observed** from **why it matters**, which is interpretation.
-- Every operation cited is read back from Horizon to confirm its transaction hash and success.
-- Rules that found nothing, or lacked data, are listed too.
-
-| Area | A finding is reported when |
-| --- | --- |
-| Holders | Ten accounts hold 50% of supply, or one holds 10% |
-| Holders | Pools, contracts or claimable balances hold 10% |
-| Holders | The top ten's combined share moves 5 points in 30 days |
-| Trading | A day has 5 times the median trades, or 3 times the highest volume, of the 28 days before |
-| Trading | One trade is 10% of the volume read for its pair |
-| Trading | Five accounts take part in 50% of trades |
-| Trading | Two accounts trade five times each way with at most 20% net change |
-| Transfers | One transfer, or 30 days of flow through one account, reaches 1% of supply |
-| Transfers | The same amount is sent five times, or two accounts transfer ten times |
-| Transfers | An account sends on 90% of a receipt within an hour |
-| Accounts | An account deals with 50 others, or its balance doubles or halves in 30 days |
-| Accounts | A large holder is new, or the issuer claws back or changes authorization |
-| Accounts | Examined accounts are linked by transfers, shared contacts or a shared creator |
-| Across | A large holder is also an active trader, or one account appears in three findings |
-
-Evidence strength describes the records, never intent:
-
-- **Strong:** every record the rule needs was read.
-- **Moderate:** older records exist. They could raise the figures, but not undo the finding.
-- **Limited:** measured on a sample or rebuilt, so more records could change it.
-
-Known limits:
-
-- The section is always marked partial. Horizon has no reliable list of every transfer of an asset, so
-  transfer rules cover the accounts examined, not every holder.
-- Horizon keeps no past holder lists. Changes in concentration are rebuilt for today's largest holders.
-- Very active traders can fill the pages read within hours, so little of their history is covered.
-- For assets with large scans, choose **Analyse now** to run the rules on what has been read so far.
-
-## Not built yet
-
-Individual contract holders and swaps inside smart contracts. All remain in scope: see `PRD.md`.
-
-## Structure
-
-```
-shared/            Types and logic used by both sides
-  assetId.ts       Asset input parsing and validation
-  strkey.ts        Account and contract address encoding
-  decimal.ts       Exact decimal arithmetic
-  report.ts        Report, section and coverage types
+```text
 server/
-  horizon/         Horizon client: request budget, timeouts, retries, error types
-  jobs/            Resumable background jobs: retries, pause, queue and memory limits
-  services/        One module per investigation area
-    holders/       Holder scan: key ranges, running totals, analysis
-    trading/       Pair discovery, trade classification, totals
-    account/       Account profile, joined history, activity analysis
-    patterns/      Finding rules, one file for each area, and the job that runs them
-  api.ts           /api routes, used in development and production
-  app.ts           Built files and security headers
-  index.ts         Production server: start-up and shutdown
-src/               React interface
-  example/         The saved CLPX investigation
-scripts/           Captures the example
-tests/unit/        Deterministic tests with recorded responses
-tests/mainnet/     Live tests
+  horizon/       Stellar Horizon requests and rate limits
+  jobs/          Investigation scans and queue management
+  services/      Supply, holders, trading, accounts and findings
+    patterns/    The 19 forensic rules
+
+shared/          Shared types and exact arithmetic
+src/             React interface
+  example/       Saved CLPX investigation
+tests/           Unit and Mainnet integration tests
 ```
 
-To add an investigation area, write a service in `server/services/` that returns a `Section<T>`,
-expose it through `server/api.ts`, and render it with `ReportSection`, which displays the coverage
-status, notes and evidence link.
+SIFT is built with TypeScript, Node.js, React and Vite. The server uses native Node.js APIs for its backend operations.
+
+---
+
+SIFT analyses publicly available Stellar ledger records. Its findings describe on-chain activity and should be assessed in the context of the evidence and coverage shown in each report.
